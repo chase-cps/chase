@@ -1068,10 +1068,14 @@ it forces the violation (Def. 4 of Maoz and Ringert): a violation it can
 force only by breaking its own guarantees is not a defect of the
 assumptions. `with_guarantees=False` leaves the guarantees out (Def. 2, the
 default before 0.3.2). `core=True` gives a
-minimal set of assumptions that causes the problem. The check is one call
-to slugs. It detects the violations that can be forced from every initial
-state; those forced only from some reachable state need the winning region,
-which slugs does not give.
+minimal set of assumptions that causes the problem. The check first asks
+slugs whether the violation can be forced from every initial state (with the
+controller that forces it). When it cannot, it asks slugs for the winning
+positions of the component among the states reachable from the initial terms
+through the safety terms of both players: the contract is not well-separated
+when one of them is winning. `details["forced_from"]` says which case holds
+(`every initial state` or `a reachable state`, with some of those states in
+`details["winning_cubes"]`). The check is one or two calls to slugs.
 
 ### Vacuity
 

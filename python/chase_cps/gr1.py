@@ -77,11 +77,16 @@ def is_well_separated(assumptions, inputs=None, outputs=None, guarantees=(),
     Maoz and Ringert, FSE 2016, Def. 4). A violation that the component can
     force only by breaking its own guarantees is not a defect of the
     assumptions. With ``with_guarantees=False`` the guarantees are left out,
-    as in Def. 2 (the default before 0.3.2). Only the case where the violation
-    can be forced from every initial state is detected (P-all): slugs does
-    not give the winning region needed for the case of some reachable state.
-    With core, a ``not_separated`` result carries a minimal set of
-    assumptions that is still not separated.
+    as in Def. 2 (the default before 0.3.2). The violation is looked for
+    from every initial state (realizability of that specification, with the
+    controller), then, when it cannot be forced from there, from some state
+    reachable from the initial terms through the safety terms of both players
+    (the winning positions of slugs among the reachable states). Before 0.7.3
+    only the first case was detected. ``details["forced_from"]`` says which
+    case holds ("every initial state" or "a reachable state", with some of
+    those states in ``details["winning_cubes"]``). With core, a
+    ``not_separated`` result carries a minimal set of assumptions that is
+    still not separated, in either case.
     """
     _no_context(options, "is_well_separated")
     if isinstance(assumptions, Contract):
@@ -100,21 +105,49 @@ def is_well_separated(assumptions, inputs=None, outputs=None, guarantees=(),
             if gr1_kind(t) in ("init", "safety")] if with_guarantees else []
     goal = kept + [ltl.Unary("G", ltl.Unary("F", ltl.Const(False)))]
 
-    def query(a, controller):
+    def query(a, controller, reachable=False):
+        extra = {"reachable": True} if reachable else {}
         return backends.check(Realizable(Contract(c.name, dict(c.inputs), dict(c.outputs),
-                                                  list(a), goal)),
+                                                  _invariants_next(list(a), c.inputs), goal)),
                               backend, controller=controller, counter_strategy=False,
-                              **options)
+                              **extra, **options)
+
+    def forced_somewhere(a):
+        """True when some reachable state is winning, None when unknown."""
+        w = query(a, False, reachable=True)
+        n = w.details.get("reachable_winning")
+        if w.status not in (REALIZABLE, UNREALIZABLE) or n is None:
+            return None, w
+        return n > 0, w
 
     r = query(c.assumptions, True)
     if r.status == REALIZABLE:
         r.status = NOT_SEPARATED
+        r.details["forced_from"] = "every initial state"
     elif r.status == UNREALIZABLE:
-        r.status = SEPARATED
+        found, w = forced_somewhere(c.assumptions)
+        if found is None:
+            r = Result(UNKNOWN, "slugs", reason="slugs did not give its winning positions: "
+                       + (w.reason or "no count in its output"))
+        elif found:
+            r.status = NOT_SEPARATED
+            r.details["forced_from"] = "a reachable state"
+            r.details["winning_cubes"] = w.details.get("winning_cubes", [])
+        else:
+            r.status = SEPARATED
+        r.seconds = (r.seconds or 0) + (w.seconds or 0)
     if core and r.status == NOT_SEPARATED:
         terms = list(c.assumptions)
-        search = _Search(lambda idx: {REALIZABLE: True, UNREALIZABLE: False}.get(
-            query([terms[i] for i in idx], False).status))
+
+        def test(idx):
+            a = [terms[i] for i in idx]
+            first = query(a, False).status
+            if first == REALIZABLE:
+                return True
+            if first != UNREALIZABLE:
+                return None
+            return forced_somewhere(a)[0]
+        search = _Search(test)
         found = search.ddmin(list(range(len(terms))), [])
         if search.reason:
             r.core = Core(UNKNOWN, reason=search.reason, checks=search.checks)
@@ -125,6 +158,32 @@ def is_well_separated(assumptions, inputs=None, outputs=None, guarantees=(),
                                 if isinstance(assumptions, Contract) else sub,
                                 checks=search.checks)
     return r
+
+
+def _invariants_next(assumptions: list, inputs) -> list:
+    """The assumptions, with each invariant of the inputs G f (f without X)
+    also written f and G X f. They are the same property, but slugs reads
+    G f as a condition on the current state only, so that a state that
+    breaks f would count as reachable, the environment having chosen it, and
+    as winning for the component, the environment having no move left. With
+    f and G X f the environment keeps f in every state it reaches, as in the
+    GR(1) translation of an invariant (``alw f`` in Spectra)."""
+    out = list(assumptions)
+    for t in assumptions:
+        if isinstance(t, ltl.Unary) and t.op == "G" and not _temporal(t.arg, False) \
+                and not _primed(t.arg) and ltl.variables(t.arg) <= set(inputs):
+            out += [t.arg, ltl.Unary("G", ltl.Unary("X", t.arg))]
+    return out
+
+
+def _primed(node: ltl.Node) -> bool:
+    if isinstance(node, ltl.Var):
+        return node.primed
+    if isinstance(node, ltl.Unary):
+        return _primed(node.arg)
+    if isinstance(node, ltl.Binary):
+        return _primed(node.left) or _primed(node.right)
+    return False
 
 
 def _redundant_in_game(c: Contract, core: bool, backend: str, **options):
