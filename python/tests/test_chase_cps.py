@@ -780,6 +780,13 @@ def test_well_separation_from_a_reachable_state():
                                 assumptions=["!m", "G !m", "G (s -> X !e)", "G F e"],
                                 guarantees=["!s", "G (!m -> X !s)"], name="Off")
     assert is_well_separated(off).status == "separated"
+    # a state that breaks the component's own invariant is not reachable: keeping
+    # G (drop -> !bwd), it cannot force the violation that the two together force
+    fork = Contract.from_strings(inputs=["cargo"], outputs=["drop", "bwd"],
+                                 assumptions=["G (drop -> X cargo)", "G (bwd -> X !cargo)"],
+                                 guarantees=["G (drop -> !bwd)"], name="Fork")
+    assert is_well_separated(fork).status == "separated"
+    assert is_well_separated(fork, with_guarantees=False).status == "not_separated"
     # forced from every initial state: the first case, with the controller
     early = Contract.from_strings(inputs=["req"], outputs=["grant"],
                                   assumptions=["G F req", "G (grant -> X !req)"], name="Early")

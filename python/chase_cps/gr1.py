@@ -103,7 +103,7 @@ def is_well_separated(assumptions, inputs=None, outputs=None, guarantees=(),
             return Result(UNKNOWN, "slugs", reason=f"not a GR(1) term: {ltl.to_str(t)}")
     kept = [t for t in c.guarantees
             if gr1_kind(t) in ("init", "safety")] if with_guarantees else []
-    goal = kept + [ltl.Unary("G", ltl.Unary("F", ltl.Const(False)))]
+    goal = _invariants_next(kept) + [ltl.Unary("G", ltl.Unary("F", ltl.Const(False)))]
 
     def query(a, controller, reachable=False):
         extra = {"reachable": True} if reachable else {}
@@ -160,18 +160,20 @@ def is_well_separated(assumptions, inputs=None, outputs=None, guarantees=(),
     return r
 
 
-def _invariants_next(assumptions: list, inputs) -> list:
-    """The assumptions, with each invariant of the inputs G f (f without X)
-    also written f and G X f. They are the same property, but slugs reads
-    G f as a condition on the current state only, so that a state that
-    breaks f would count as reachable, the environment having chosen it, and
-    as winning for the component, the environment having no move left. With
-    f and G X f the environment keeps f in every state it reaches, as in the
-    GR(1) translation of an invariant (``alw f`` in Spectra)."""
-    out = list(assumptions)
-    for t in assumptions:
+def _invariants_next(terms: list, inputs=None) -> list:
+    """The terms, with each invariant G f (f without X) also written f and
+    G X f; for assumptions, only the invariants of the ``inputs``, which the
+    environment controls. They are the same property, but slugs reads G f as
+    a condition on the current state only, so that a state that breaks f
+    would count as reachable, chosen by the player that the invariant binds,
+    and that player would have no move left from it, which can make it
+    winning for the component (an assumption) or let the component reach a
+    winning state by breaking its own guarantee. With f and G X f, the player
+    keeps f in every state it reaches."""
+    out = list(terms)
+    for t in terms:
         if isinstance(t, ltl.Unary) and t.op == "G" and not _temporal(t.arg, False) \
-                and not _primed(t.arg) and ltl.variables(t.arg) <= set(inputs):
+                and not _primed(t.arg) and (inputs is None or ltl.variables(t.arg) <= set(inputs)):
             out += [t.arg, ltl.Unary("G", ltl.Unary("X", t.arg))]
     return out
 
