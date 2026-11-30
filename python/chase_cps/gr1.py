@@ -268,16 +268,24 @@ class VacuousOutput:
     it) or ``eventually`` (a winning strategy stops setting it from some step
     on); ``guarantees`` are the justice guarantees that name it;
     ``controller`` is that strategy; with core, ``core`` is a minimal set of
-    assumptions under which it still wins."""
+    assumptions under which it still wins. ``forced_from`` is "every initial
+    state", or "a reachable state" when the component can give the output up
+    only from some reachable state (no controller then, and some of those
+    states in ``winning_cubes``)."""
     output: str
     mode: str
     guarantees: list[ltl.Node] = field(default_factory=list)
     controller: Optional[dict] = None
     core: Optional[Core] = None
+    forced_from: str = "every initial state"
+    winning_cubes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = {"output": self.output, "mode": self.mode,
-             "guarantees": [ltl.to_str(t) for t in self.guarantees]}
+             "guarantees": [ltl.to_str(t) for t in self.guarantees],
+             "forced_from": self.forced_from}
+        if self.winning_cubes:
+            d["winning_cubes"] = list(self.winning_cubes)
         if self.controller is not None:
             d["controller"] = self.controller
         if self.core is not None:
@@ -363,6 +371,19 @@ def is_vacuous(contract: Contract, outputs=None, core: bool = False, backend: st
     follows, and phi[grant <- false] holds because it granted. Forcing y to
     be false in the behavior asks the right question.
 
+    Both are asked from every initial state. An output that passes both is
+    then asked from the reachable states, as ``is_well_separated`` does: can the component, from some state reachable
+    from the initial terms through the safety terms of both players, win the
+    ``eventually`` strengthening? Then the environment can lead the play to a
+    state where the assumptions alone discharge the guarantee that names y,
+    and a winning strategy may stop setting y from there; which strategy is
+    extracted no longer decides it. In this game each invariant G f of the
+    guarantees, and of the assumptions over the inputs, is also written f and
+    G X f (see ``_invariants_next``), so that a state that a player reaches
+    only by breaking its own invariant is not counted as reachable. The
+    output is then ``vacuous`` with ``forced_from`` "a reachable state" and
+    some of those states in ``winning_cubes``.
+
     The outputs checked are ``outputs``, or by default those that occur
     only positively in a justice guarantee. ``vacuous`` gives each vacuous
     output with the strategy that wins without it; with core, also a
@@ -392,22 +413,42 @@ def is_vacuous(contract: Contract, outputs=None, core: bool = False, backend: st
     out = OutputVacuity(NOT_VACUOUS, checked=targets)
     unknown = []
 
-    def strengthened(y, mode, assumptions):
+    def strengthened(y, mode, assumptions, invariants=False):
         if mode == "never":
-            return Contract(c.name, dict(c.inputs), dict(c.outputs), list(assumptions),
-                            list(c.guarantees) + [ltl.parse(f"G !{y}")])
-        p = f"parked_{y}"
-        while p in c.variables:
-            p = "_" + p
-        extra = [f"!{p}", f"G ({p} -> X {p})", f"G ({p} -> !{y})", f"G F {p}"]
-        return Contract(c.name, dict(c.inputs), {**c.outputs, p: "bool"}, list(assumptions),
-                        list(c.guarantees) + [ltl.parse(f) for f in extra])
+            a, g = list(assumptions), list(c.guarantees) + [ltl.parse(f"G !{y}")]
+            outs = dict(c.outputs)
+        else:
+            p = f"parked_{y}"
+            while p in c.variables:
+                p = "_" + p
+            extra = [f"!{p}", f"G ({p} -> X {p})", f"G ({p} -> !{y})", f"G F {p}"]
+            a, g = list(assumptions), list(c.guarantees) + [ltl.parse(f) for f in extra]
+            outs = {**c.outputs, p: "bool"}
+        if invariants:
+            a, g = _invariants_next(a, c.inputs), _invariants_next(g)
+        return Contract(c.name, dict(c.inputs), outs, a, g)
 
     def realizable(y, mode, assumptions, controller=False):
         return backends.check(Realizable(strengthened(y, mode, assumptions)), backend,
                               controller=controller, counter_strategy=False, **options)
 
+    def lazy_somewhere(y, assumptions):
+        """True when the component wins the ``eventually`` strengthening from
+        some reachable state, None when unknown."""
+        w = backends.check(Realizable(strengthened(y, "eventually", assumptions, True)),
+                           backend, controller=False, counter_strategy=False,
+                           reachable=True, **options)
+        n = w.details.get("reachable_winning")
+        if w.status not in (REALIZABLE, UNREALIZABLE) or n is None:
+            return None, w
+        return n > 0, w
+
+    def lazy_status(y, assumptions):
+        found, _ = lazy_somewhere(y, assumptions)
+        return UNKNOWN if found is None else (REALIZABLE if found else UNREALIZABLE)
+
     for y in targets:
+        decided = False
         for mode in ("never", "eventually"):
             r = realizable(y, mode, c.assumptions, controller=True)
             if r.status == REALIZABLE:
@@ -416,10 +457,25 @@ def is_vacuous(contract: Contract, outputs=None, core: bool = False, backend: st
                     v.core = _assumption_core(c, lambda a, y=y, mode=mode:
                                               realizable(y, mode, a).status)
                 out.vacuous.append(v)
+                decided = True
                 break
             if r.status != UNREALIZABLE:
                 unknown.append(f"{y}: {r.reason or r.status}")
+                decided = True
                 break
+        if decided:
+            continue
+        found, w = lazy_somewhere(y, c.assumptions)
+        if found is None:
+            unknown.append(f"{y}: slugs did not give its winning positions: "
+                           + (w.reason or "no count in its output"))
+        elif found:
+            v = VacuousOutput(y, "eventually", named.get(y, []), None,
+                              forced_from="a reachable state",
+                              winning_cubes=list(w.details.get("winning_cubes", [])))
+            if core:
+                v.core = _assumption_core(c, lambda a, y=y: lazy_status(y, a))
+            out.vacuous.append(v)
     if out.vacuous:
         out.status = VACUOUS
     elif unknown:
