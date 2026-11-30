@@ -129,3 +129,44 @@ def test_booleans_compared_with_equality(guarantee, status):
     c = Contract.from_strings(name="T", inputs={"c": "bool"}, outputs={"w": "bool"},
                               guarantees=[guarantee])
     assert is_realizable(c).status == status
+
+
+def moded_arbiter():
+    # Once the environment sets m it keeps it and holds req low: from there
+    # G F (!req | grant) holds with no grant. From the initial state m is
+    # low and the environment may keep req high for ever, so a grant is
+    # needed there.
+    return Contract.from_strings(
+        inputs=["req", "m"], outputs=["grant"], name="Moded",
+        assumptions=["!req", "!m", "G (m -> X m)", "G (m -> X !req)"],
+        guarantees=["!grant", "G (grant -> req)", "G F (!req | grant)"])
+
+
+@needs_slugs
+def test_the_grant_is_vacuous_from_a_reachable_state():
+    from chase_cps import is_vacuous
+    r = is_vacuous(moded_arbiter(), core=True)
+    assert r.status == "vacuous"
+    [v] = r.vacuous
+    assert v.output == "grant" and v.mode == "eventually"
+    assert v.forced_from == "a reachable state" and v.controller is None
+    assert v.winning_cubes
+    assert v.core.status == "found"
+    assert {ltl.to_str(t) for t in v.core.core} == {"G (m -> X m)", "G (m -> X !req)"}
+    d = r.to_dict()["vacuous"][0]
+    assert d["forced_from"] == "a reachable state" and d["winning_cubes"]
+
+
+@needs_slugs
+def test_a_grant_needed_in_every_reachable_state_is_not_vacuous():
+    from chase_cps import is_vacuous
+    # The environment may keep req high from any state.
+    r = is_vacuous(arbiter("G (req -> X (req | !req))"))
+    assert r.status == "not_vacuous" and not r.vacuous
+
+
+@needs_slugs
+def test_a_vacuous_output_from_the_initial_states_says_so():
+    from chase_cps import is_vacuous
+    [v] = is_vacuous(arbiter("G F !req")).vacuous
+    assert v.forced_from == "every initial state" and v.controller

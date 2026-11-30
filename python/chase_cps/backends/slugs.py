@@ -18,15 +18,20 @@ from .base import Adapter
 class SlugsAdapter(Adapter):
     """``controller``: also extract the controller when realizable;
     ``counter_strategy``: also extract the counter-strategy of the environment
-    when unrealizable."""
+    when unrealizable; ``reachable``: also count the winning positions of the
+    system among the states reachable from the initial terms through the safety
+    terms of both players (``details["reachable_winning"]`` of
+    ``details["reachable_positions"]``, with some of their cubes in
+    ``details["winning_cubes"]``)."""
 
     name = "slugs"
     answers = (Realizable,)
 
     def __init__(self, controller: bool = False, counter_strategy: bool = True,
-                 timeout: float = 300.0):
+                 reachable: bool = False, timeout: float = 300.0):
         self.controller = controller
         self.counter_strategy = counter_strategy
+        self.reachable = reachable
         self.timeout = timeout
 
     def binary(self) -> str | None:
@@ -134,11 +139,39 @@ class SlugsAdapter(Adapter):
                 elif self.counter_strategy and status == UNREALIZABLE:
                     s = self._slugs(["--counterStrategy", "spec.slugsin"], tmp)
                     result.counter_strategy = s.stdout
+                if self.reachable:
+                    s = self._slugs(["--analyzeInitialPositions", "--restrictToReachableStates",
+                                     "spec.slugsin"], tmp)
+                    result.details.update(_reachable_winning(s.stdout))
             except subprocess.TimeoutExpired:
                 return Result(UNKNOWN, self.name, reason=f"timeout after {self.timeout:g} s",
                               seconds=time.monotonic() - start)
         result.seconds = time.monotonic() - start
         return result
+
+
+def _reachable_winning(out: str) -> dict:
+    """The counts and cubes of ``slugs --analyzeInitialPositions
+    --restrictToReachableStates``: the winning positions of the system among
+    the reachable states, and some cubes of them."""
+    found = {}
+    lines = out.splitlines()
+    for i, line in enumerate(lines):
+        if line.startswith("Number of winning positions:"):
+            n, _, m = line.split(":", 1)[1].strip().partition(" out of ")
+            try:
+                found["reachable_winning"] = int(float(n))
+                found["reachable_positions"] = int(float(m))
+            except ValueError:
+                pass
+        elif line.strip() == "Some cubes of winning positions:":
+            cubes = []
+            for nxt in lines[i + 1:]:
+                if not nxt.startswith(" - "):
+                    break
+                cubes.append(nxt[3:].strip())
+            found["winning_cubes"] = cubes
+    return found
 
 
 def _iff(contract):
