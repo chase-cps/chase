@@ -1241,7 +1241,8 @@ def from_spec(path: str, contracts: Iterable = (), refines: Iterable = (),
               environments: Iterable = (), check: bool = False, verify: bool = False,
               realizable: bool = False, timeout: float = 60, title: Optional[str] = None,
               open: Iterable = (), implementations: Iterable = (), results: Optional[str] = None,
-              budget: Optional[float] = None, progress=None, period=None) -> dict:
+              budget: Optional[float] = None, progress=None, period=None,
+              parameters: Optional[dict] = None, defines: Optional[dict] = None) -> dict:
     """The diagram of a specification file (the logics language of CHASE, or
     JSON). ``contracts`` are the contracts to draw (default: all, but those
     drawn inside another box by ``refines``), each a
@@ -1264,9 +1265,11 @@ def from_spec(path: str, contracts: Iterable = (), refines: Iterable = (),
     and what it is about}), for an editor that shows them one by one. ``open`` names the contracts drawn open. Each box of a
     contract of the file says where it is written (its line), for an editor.
     A Verilog or SystemVerilog file with no assertion is drawn as its module
-    with its state machine."""
+    with its state machine, with the values of ``parameters`` ({NAME: value})
+    and the macros ``defines``."""
     if path.endswith((".v", ".sv")) and not _has_assertions(path):
-        return _rtl_diagram(path, check=check, timeout=timeout, title=title)
+        return _rtl_diagram(path, check=check, timeout=timeout, title=title,
+                            parameters=parameters, defines=defines)
     from . import checks as _checks_
     from . import gr1
     from .cli import _contract, _model, _read
@@ -1478,11 +1481,12 @@ def _has_assertions(path: str) -> bool:
 
 
 def _rtl_diagram(path: str, check: bool = False, timeout: float = 60,
-                 title: Optional[str] = None) -> dict:
+                 title: Optional[str] = None, parameters: Optional[dict] = None,
+                 defines: Optional[dict] = None) -> dict:
     """The diagram of the RTL of a file: its module, with its ports and its
     state machine (drawn open when it is small)."""
     from .cli import _rtl
-    m = _rtl(path)
+    m = _rtl(path, parameters=parameters, defines=defines)
     outputs = (m.source or {}).get("outputs", [])
     c = Contract(m.name, {v: m.variables[v] for v in sorted(m.ivars)},
                  {v: m.variables[v] for v in outputs if v in m.variables}, [], [])

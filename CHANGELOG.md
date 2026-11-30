@@ -47,6 +47,17 @@ Fixed:
   state, is `vacuous` with `forced_from` "a reachable state" and some of
   those states in `winning_cubes` (no controller then). The verdict no
   longer depends on which strategy slugs extracts.
+- `chase-cps view` of a file that is not a specification says what it is:
+  the results of the checks of a specification (`NAME.results.json`, which
+  stopped with a Python error), a JSON file that is not a contract (drawn
+  as an empty box before), a Verilog file of macros with no module.
+- A Verilog module whose parameter has no value says which parameter, and
+  takes values with `--parameter NAME=VALUE` (and macros with `--define`),
+  in the command or in the `// view:` line; when Yosys stops, the message
+  names the file it was reading.
+- A C file with a function CHASE cannot read (an array or a struct as a
+  parameter) and no clause leaves that function out with a warning; the
+  whole file failed before. A function with clauses is still an error.
 
 ## 0.7.2 (2026-11-02)
 
