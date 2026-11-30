@@ -2,6 +2,8 @@
 read with Yosys and checked against contracts. Skipped without Yosys or
 nuXmv."""
 
+import json
+
 import pytest
 
 from chase_cps import Contract, Model, is_implementation, is_receptive
@@ -195,3 +197,35 @@ def test_the_reset_in_a_contract(tmp_path):
     assert r.status == "invalid" and holds(late.assumption, r.trace, late.variables, at=m.start)
     # which guarantees its counterexample breaks
     assert [v["term"] for v in r.details["violated"]] == ["G (cnt < 6 | rst)"]
+
+
+DEFINES = """
+`define INV_PARAM(p) p = "inv"
+`define ABSTRACT(m) \\
+    module m``__abstract(); endmodule
+"""
+
+UNSET = """
+`include "defines.svh"
+module reg1 #(parameter `INV_PARAM(width_p)) (input clk, input [width_p-1:0] d, output [width_p-1:0] q);
+  logic [width_p-1:0] r;
+  assign q = r;
+  always_ff @(posedge clk) r <= d;
+endmodule
+"""
+
+
+def test_a_file_drawn_alone(tmp_path, capsys):
+    # a parameter without a value is named; --parameter gives it one; a file
+    # of macros has no module (the module of a macro is not one)
+    from chase_cps.cli import main
+    (tmp_path / "defines.svh").write_text(DEFINES)
+    (tmp_path / "macros.sv").write_text(DEFINES)
+    f = write(tmp_path, "reg1", UNSET)
+    assert main(["view", f, "--no-checks", "-o", str(tmp_path / "p.html")]) == 2
+    assert "reg1 has parameters without a value (width_p)" in capsys.readouterr().err
+    assert main(["view", f, "--no-checks", "--parameter", "width_p=3",
+                 "--format", "json", "-o", "-"]) == 0
+    assert json.loads(capsys.readouterr().out)["nodes"][0]["title"] == "reg1"
+    assert main(["view", str(tmp_path / "macros.sv"), "--no-checks"]) == 2
+    assert "macros.sv has no module" in capsys.readouterr().err

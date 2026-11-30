@@ -194,3 +194,18 @@ def test_acsl_chain_in_parentheses(tmp_path):
                  "int limit(int v) { return v > 3 ? 3 : (v < -3 ? -3 : v); }\n")
     c, _ = load_c(str(p))["limit"]
     assert terms(c.guarantees) == ["(-3 <= v & v <= 3) -> limit_out = v"]
+
+
+def test_a_function_that_cannot_be_read(tmp_path, capsys):
+    # with no clause it is left out, with a warning; with clauses it is an error
+    p = tmp_path / "m.c"
+    p.write_text("double mean(double values[], int n) { return 0; }\n"
+                 "int id(int x) { return x; }\n")
+    assert list(load_c(str(p))) == ["id"]
+    assert "mean not read (cannot read the parameter 'double values[]')" in capsys.readouterr().err
+    p.write_text("double mean(double values[], int n) { return 0; }\n")
+    with pytest.raises(CProgramError, match="none of the functions of m.c is read"):
+        load_c(str(p))
+    p.write_text("int first(int a[])\n{\n    __CPROVER_requires(a[0] > 0);\n    return a[0];\n}\n")
+    with pytest.raises(CProgramError, match="line 1: first: cannot read"):
+        load_c(str(p))

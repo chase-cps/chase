@@ -1341,6 +1341,10 @@ makes the same diagram in Python. The options:
   editor shows the results one by one.
 - `--no-checks`: leaves the checks out (an editor draws the structure as
   one types, and the checks when the file is saved).
+- `--parameter NAME=VALUE`, `--define NAME=VALUE`: for a Verilog file
+  drawn alone, the value of a parameter of its module (one written without
+  a value must be given one) and a macro (`` `define ``). A module of
+  another file of the folder that the module uses is read too.
 - `-o PAGE`: the page written (default: FILE with `.html`).
 - `--format json`: writes the data of the diagram instead of the page.
 - `--serve` (`--host`, `--port`): serves the page and draws it again in

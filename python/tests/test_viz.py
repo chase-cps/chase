@@ -547,6 +547,18 @@ def test_what_view_reads(tmp_path, capsys):
     model.write_text("MODULE main\n")
     assert main(["view", str(model)]) == 2
     assert "is not a specification" in capsys.readouterr().err
+    results = tmp_path / "s.results.json"     # kept by --check, next to its specification
+    results.write_text(json.dumps({"file": "s.ltl", "chase": "0.7.2", "contracts": {"C": {}}}))
+    assert main(["view", str(results)]) == 2
+    assert "keeps the results of the checks of s.ltl" in capsys.readouterr().err
+    other = tmp_path / "agent.json"
+    other.write_text(json.dumps({"model": "m", "rounds": []}))
+    assert main(["view", str(other)]) == 2
+    assert "agent.json is not a contract" in capsys.readouterr().err
+    fret = tmp_path / "reqs.json"
+    fret.write_text(json.dumps({"requirements": [{"reqid": "R1", "fulltext": "the x shall always satisfy y"}]}))
+    assert main(["view", str(fret)]) == 2
+    assert "requirements of FRET" in capsys.readouterr().err
 
 
 @needs_native
