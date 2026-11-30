@@ -113,14 +113,18 @@ def from_rtl(files, top: str, parameters: Optional[dict] = None,
         ]) + "\n"
         with open(os.path.join(tmp, "script.ys"), "w") as f:
             f.write(script)
-        p = subprocess.run(command + ["-q", "-s", "script.ys"], cwd=tmp, capture_output=True,
-                           text=True, timeout=timeout)
+        p = subprocess.run(command + ["-q", "-l", "yosys.log", "-s", "script.ys"], cwd=tmp,
+                           capture_output=True, text=True, timeout=timeout)
         if p.returncode or not os.path.exists(os.path.join(tmp, "design.smv")):
-            output = (p.stdout + "\n" + p.stderr).splitlines()
-            errors = [l for l in output if "ERROR" in l]
+            log = ""        # the log says which file Yosys was reading when it stopped
+            if os.path.exists(os.path.join(tmp, "yosys.log")):
+                with open(os.path.join(tmp, "yosys.log"), errors="replace") as f:
+                    log = f.read()
+            output = (log + "\n" + p.stdout + "\n" + p.stderr).splitlines()
+            errors = list(dict.fromkeys(l for l in output if "ERROR" in l))
             if not errors:      # the WebAssembly build may stop without an ERROR line
-                errors = [l for l in output if "Executing" in l][-1:] + \
-                    ["Yosys stopped (an exception) while reading that file"]
+                errors = [l.strip() for l in output if "Executing" in l][-1:] + \
+                    ["Yosys stopped (an exception) there"]
             raise RTLError(f"Yosys could not read {top}: " + "\n".join(errors)[-2000:])
         with open(os.path.join(tmp, "design.smv")) as f:
             smv = f.read()

@@ -136,8 +136,22 @@ def _read(path: str, period=None) -> dict[str, Contract]:
     if ext == ".json":
         with open(path) as f:
             data = json.load(f)
+        name = os.path.basename(path)
+        if isinstance(data, dict) and isinstance(data.get("contracts"), dict) and "file" in data:
+            raise ValueError(f"{name} keeps the results of the checks of {data['file']} "
+                             f"(chase-cps view --check): open {data['file']}")
+        if isinstance(data, dict) and isinstance(data.get("requirements"), list) and \
+                any(isinstance(r, dict) and "fulltext" in r for r in data["requirements"]):
+            raise ValueError(f"{name} holds requirements of FRET (their text and their "
+                             "temporal logic), not contracts: CHASE does not read FRET files")
         if isinstance(data, dict):
             data = data.get("contracts", [data])
+        keys =("inputs", "outputs", "assumptions", "guarantees")
+        if not isinstance(data, list) or not data or not all(
+                isinstance(d, dict) and any(k in d for k in keys) for d in data):
+            raise ValueError(f"{name} is not a contract: a JSON contract has inputs, outputs, "
+                             "assumptions, and guarantees (a file may have one contract, a list "
+                             'of them, or {"contracts": [...]})')
         contracts = [Contract.from_dict(d) for d in data]
         return {c.name: c for c in contracts}
     if ext in (".sv", ".sva", ".svh"):
@@ -335,28 +349,76 @@ def _continuous(args) -> tuple:
     return tuple(out)
 
 
-def _modules(path: str) -> list[str]:
-    """The names of the modules of a Verilog or SystemVerilog file."""
+def _parameters(given, option: str = "--parameter") -> dict:
+    """{NAME: value} of the options NAME=VALUE (numbers as numbers)."""
+    out = {}
+    for g in given or ():
+        name, eq, value = g.partition("=")
+        if not eq or not name.strip():
+            raise ValueError(f"{option} {g}: write NAME=VALUE")
+        value = value.strip()
+        out[name.strip()] = int(value) if re.fullmatch(r"-?\d+", value) else value
+    return out
+
+
+def _verilog(path: str) -> str:
+    """The text of a Verilog file without its comments and its macros."""
     with open(path, encoding="utf-8", errors="replace") as f:
         text = re.sub(r"//[^\n]*|/\*.*?\*/", "", f.read(), flags=re.S)
-    return re.findall(r"^\s*module\s+(?:automatic\s+)?([A-Za-z_]\w*)", text, re.M)
+    return re.sub(r"^\s*`define(?:[^\n]*\\\n)*[^\n]*", "", text, flags=re.M)
 
 
-def _rtl(path: str, name: Optional[str] = None):
+def _modules(path: str) -> list[str]:
+    """The names of the modules of a Verilog or SystemVerilog file."""
+    return re.findall(r"^\s*module\s+(?:automatic\s+)?([A-Za-z_]\w*)", _verilog(path), re.M)
+
+
+def _unset_parameters(path: str, top: str) -> list[str]:
+    """The parameters of the module top written without a value
+    (parameter N, or a macro such as `BSG_INV_PARAM(N))."""
+    text = _verilog(path)
+    m = re.search(r"\bmodule\s+(?:automatic\s+)?" + re.escape(top) + r"\s*#\s*\(", text)
+    if not m:
+        return []
+    depth, i, items, start = 1, m.end(), [], m.end()
+    while i < len(text) and depth:
+        if text[i] in "([{":
+            depth += 1
+        elif text[i] in ")]}":
+            depth -= 1
+        if depth == 1 and text[i] == "," or depth == 0:
+            items.append(text[start:i])
+            start = i + 1
+        i += 1
+    names = [re.findall(r"[A-Za-z_]\w*", t) for t in items if "=" not in t]
+    return [n[-1] for n in names if n and n[-1] not in ("parameter", "localparam")]
+
+
+def _rtl(path: str, name: Optional[str] = None, parameters: Optional[dict] = None,
+         defines: Optional[dict] = None):
     """The model of the RTL in path: its module, or the module called name
-    (path:top names it), read with Yosys."""
+    (path:top names it), read with Yosys, with the values of ``parameters``
+    and the macros ``defines``."""
     if ":" in os.path.basename(path):
         path, name = path.rsplit(":", 1)
     modules = _modules(path)
+    if not modules:
+        raise ValueError(f"{os.path.basename(path)} has no module (a file of macros or "
+                         "declarations is read by the files that `include it)")
     top = name if name in modules else modules[0] if len(modules) == 1 else None
     if top is None:
-        raise ValueError(f"{os.path.basename(path)} has the modules {', '.join(modules) or 'none'}: "
+        raise ValueError(f"{os.path.basename(path)} has the modules {', '.join(modules)}: "
                          "name one as FILE:MODULE")
+    unset = [p for p in _unset_parameters(path, top) if p not in (parameters or {})]
+    if unset:
+        raise ValueError(f"{top} has parameters without a value ({', '.join(unset)}): give "
+                         f"each a value, with --parameter {unset[0]}=VALUE, or a line "
+                         f"// view: --parameter {unset[0]}=VALUE at the top of the file")
     from .rtl import RTLError
     files, near = [path], None
     while True:
         try:
-            return models.Model.from_rtl(files, top)
+            return models.Model.from_rtl(files, top, parameters=parameters, defines=defines)
         except RTLError as e:   # a module of another file: the file next to it that has it
             m = re.search(r"Module `\\?(\w+)' referenced", str(e))
             if near is None:
@@ -723,13 +785,17 @@ def view(args) -> int:
                                                 timeout=args.timeout, open=args.open or (),
                                                 implementations=args.implementation or (),
                                                 results=results, budget=args.budget,
-                                                progress=shown, period=args.period))
+                                                progress=shown, period=args.period,
+                                                parameters=_parameters(args.parameter),
+                                                defines=_parameters(args.define, "--define")))
         return viz.from_spec(args.file, args.contracts or (), args.refines or (),
                              args.environment or (), check=args.check and checks,
                              verify=args.verify and checks, realizable=args.realizable and checks,
                              timeout=args.timeout, open=args.open or (),
                              implementations=args.implementation or (), results=results,
-                             budget=args.budget, progress=shown, period=args.period)
+                             budget=args.budget, progress=shown, period=args.period,
+                             parameters=_parameters(args.parameter),
+                             defines=_parameters(args.define, "--define"))
 
     if args.serve:
         try:
@@ -964,6 +1030,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--progress", action="store_true",
                    help="write each result of --check on the standard error as soon as it is "
                         "known (lines 'progress: {json}'), for an editor")
+    p.add_argument("--parameter", action="append", metavar="NAME=VALUE",
+                   help="the value of a parameter of the module of a Verilog file drawn alone "
+                        "(may be repeated)")
+    p.add_argument("--define", action="append", metavar="NAME=VALUE",
+                   help="a macro for the Verilog file drawn alone, as `define (may be repeated)")
     p.set_defaults(run=view)
 
     given = sys.argv[1:] if argv is None else list(argv)
