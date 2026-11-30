@@ -41,6 +41,12 @@ Fixed:
   (`--analyzeInitialPositions --restrictToReachableStates`), and one of them
   makes the contract `not_separated`; `details["forced_from"]` says which
   case holds.
+- `is_vacuous` asks its questions from the reachable states as well, as
+  `is_well_separated` does: an output that the component cannot give up
+  from every initial state, but can give up for ever from some reachable
+  state, is `vacuous` with `forced_from` "a reachable state" and some of
+  those states in `winning_cubes` (no controller then). The verdict no
+  longer depends on which strategy slugs extracts.
 
 ## 0.7.2 (2026-11-02)
 
