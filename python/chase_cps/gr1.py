@@ -77,11 +77,16 @@ def is_well_separated(assumptions, inputs=None, outputs=None, guarantees=(),
     Maoz and Ringert, FSE 2016, Def. 4). A violation that the component can
     force only by breaking its own guarantees is not a defect of the
     assumptions. With ``with_guarantees=False`` the guarantees are left out,
-    as in Def. 2 (the default before 0.3.2). Only the case where the violation
-    can be forced from every initial state is detected (P-all): slugs does
-    not give the winning region needed for the case of some reachable state.
-    With core, a ``not_separated`` result carries a minimal set of
-    assumptions that is still not separated.
+    as in Def. 2 (the default before 0.3.2). The violation is looked for
+    from every initial state (realizability of that specification, with the
+    controller), then, when it cannot be forced from there, from some state
+    reachable from the initial terms through the safety terms of both players
+    (the winning positions of slugs among the reachable states). Before 0.7.3
+    only the first case was detected. ``details["forced_from"]`` says which
+    case holds ("every initial state" or "a reachable state", with some of
+    those states in ``details["winning_cubes"]``). With core, a
+    ``not_separated`` result carries a minimal set of assumptions that is
+    still not separated, in either case.
     """
     _no_context(options, "is_well_separated")
     if isinstance(assumptions, Contract):
@@ -98,23 +103,51 @@ def is_well_separated(assumptions, inputs=None, outputs=None, guarantees=(),
             return Result(UNKNOWN, "slugs", reason=f"not a GR(1) term: {ltl.to_str(t)}")
     kept = [t for t in c.guarantees
             if gr1_kind(t) in ("init", "safety")] if with_guarantees else []
-    goal = kept + [ltl.Unary("G", ltl.Unary("F", ltl.Const(False)))]
+    goal = _invariants_next(kept) + [ltl.Unary("G", ltl.Unary("F", ltl.Const(False)))]
 
-    def query(a, controller):
+    def query(a, controller, reachable=False):
+        extra = {"reachable": True} if reachable else {}
         return backends.check(Realizable(Contract(c.name, dict(c.inputs), dict(c.outputs),
-                                                  list(a), goal)),
+                                                  _invariants_next(list(a), c.inputs), goal)),
                               backend, controller=controller, counter_strategy=False,
-                              **options)
+                              **extra, **options)
+
+    def forced_somewhere(a):
+        """True when some reachable state is winning, None when unknown."""
+        w = query(a, False, reachable=True)
+        n = w.details.get("reachable_winning")
+        if w.status not in (REALIZABLE, UNREALIZABLE) or n is None:
+            return None, w
+        return n > 0, w
 
     r = query(c.assumptions, True)
     if r.status == REALIZABLE:
         r.status = NOT_SEPARATED
+        r.details["forced_from"] = "every initial state"
     elif r.status == UNREALIZABLE:
-        r.status = SEPARATED
+        found, w = forced_somewhere(c.assumptions)
+        if found is None:
+            r = Result(UNKNOWN, "slugs", reason="slugs did not give its winning positions: "
+                       + (w.reason or "no count in its output"))
+        elif found:
+            r.status = NOT_SEPARATED
+            r.details["forced_from"] = "a reachable state"
+            r.details["winning_cubes"] = w.details.get("winning_cubes", [])
+        else:
+            r.status = SEPARATED
+        r.seconds = (r.seconds or 0) + (w.seconds or 0)
     if core and r.status == NOT_SEPARATED:
         terms = list(c.assumptions)
-        search = _Search(lambda idx: {REALIZABLE: True, UNREALIZABLE: False}.get(
-            query([terms[i] for i in idx], False).status))
+
+        def test(idx):
+            a = [terms[i] for i in idx]
+            first = query(a, False).status
+            if first == REALIZABLE:
+                return True
+            if first != UNREALIZABLE:
+                return None
+            return forced_somewhere(a)[0]
+        search = _Search(test)
         found = search.ddmin(list(range(len(terms))), [])
         if search.reason:
             r.core = Core(UNKNOWN, reason=search.reason, checks=search.checks)
@@ -125,6 +158,34 @@ def is_well_separated(assumptions, inputs=None, outputs=None, guarantees=(),
                                 if isinstance(assumptions, Contract) else sub,
                                 checks=search.checks)
     return r
+
+
+def _invariants_next(terms: list, inputs=None) -> list:
+    """The terms, with each invariant G f (f without X) also written f and
+    G X f; for assumptions, only the invariants of the ``inputs``, which the
+    environment controls. They are the same property, but slugs reads G f as
+    a condition on the current state only, so that a state that breaks f
+    would count as reachable, chosen by the player that the invariant binds,
+    and that player would have no move left from it, which can make it
+    winning for the component (an assumption) or let the component reach a
+    winning state by breaking its own guarantee. With f and G X f, the player
+    keeps f in every state it reaches."""
+    out = list(terms)
+    for t in terms:
+        if isinstance(t, ltl.Unary) and t.op == "G" and not _temporal(t.arg, False) \
+                and not _primed(t.arg) and (inputs is None or ltl.variables(t.arg) <= set(inputs)):
+            out += [t.arg, ltl.Unary("G", ltl.Unary("X", t.arg))]
+    return out
+
+
+def _primed(node: ltl.Node) -> bool:
+    if isinstance(node, ltl.Var):
+        return node.primed
+    if isinstance(node, ltl.Unary):
+        return _primed(node.arg)
+    if isinstance(node, ltl.Binary):
+        return _primed(node.left) or _primed(node.right)
+    return False
 
 
 def _redundant_in_game(c: Contract, core: bool, backend: str, **options):
@@ -207,16 +268,24 @@ class VacuousOutput:
     it) or ``eventually`` (a winning strategy stops setting it from some step
     on); ``guarantees`` are the justice guarantees that name it;
     ``controller`` is that strategy; with core, ``core`` is a minimal set of
-    assumptions under which it still wins."""
+    assumptions under which it still wins. ``forced_from`` is "every initial
+    state", or "a reachable state" when the component can give the output up
+    only from some reachable state (no controller then, and some of those
+    states in ``winning_cubes``)."""
     output: str
     mode: str
     guarantees: list[ltl.Node] = field(default_factory=list)
     controller: Optional[dict] = None
     core: Optional[Core] = None
+    forced_from: str = "every initial state"
+    winning_cubes: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         d = {"output": self.output, "mode": self.mode,
-             "guarantees": [ltl.to_str(t) for t in self.guarantees]}
+             "guarantees": [ltl.to_str(t) for t in self.guarantees],
+             "forced_from": self.forced_from}
+        if self.winning_cubes:
+            d["winning_cubes"] = list(self.winning_cubes)
         if self.controller is not None:
             d["controller"] = self.controller
         if self.core is not None:
@@ -302,6 +371,19 @@ def is_vacuous(contract: Contract, outputs=None, core: bool = False, backend: st
     follows, and phi[grant <- false] holds because it granted. Forcing y to
     be false in the behavior asks the right question.
 
+    Both are asked from every initial state. An output that passes both is
+    then asked from the reachable states, as ``is_well_separated`` does: can the component, from some state reachable
+    from the initial terms through the safety terms of both players, win the
+    ``eventually`` strengthening? Then the environment can lead the play to a
+    state where the assumptions alone discharge the guarantee that names y,
+    and a winning strategy may stop setting y from there; which strategy is
+    extracted no longer decides it. In this game each invariant G f of the
+    guarantees, and of the assumptions over the inputs, is also written f and
+    G X f (see ``_invariants_next``), so that a state that a player reaches
+    only by breaking its own invariant is not counted as reachable. The
+    output is then ``vacuous`` with ``forced_from`` "a reachable state" and
+    some of those states in ``winning_cubes``.
+
     The outputs checked are ``outputs``, or by default those that occur
     only positively in a justice guarantee. ``vacuous`` gives each vacuous
     output with the strategy that wins without it; with core, also a
@@ -331,22 +413,42 @@ def is_vacuous(contract: Contract, outputs=None, core: bool = False, backend: st
     out = OutputVacuity(NOT_VACUOUS, checked=targets)
     unknown = []
 
-    def strengthened(y, mode, assumptions):
+    def strengthened(y, mode, assumptions, invariants=False):
         if mode == "never":
-            return Contract(c.name, dict(c.inputs), dict(c.outputs), list(assumptions),
-                            list(c.guarantees) + [ltl.parse(f"G !{y}")])
-        p = f"parked_{y}"
-        while p in c.variables:
-            p = "_" + p
-        extra = [f"!{p}", f"G ({p} -> X {p})", f"G ({p} -> !{y})", f"G F {p}"]
-        return Contract(c.name, dict(c.inputs), {**c.outputs, p: "bool"}, list(assumptions),
-                        list(c.guarantees) + [ltl.parse(f) for f in extra])
+            a, g = list(assumptions), list(c.guarantees) + [ltl.parse(f"G !{y}")]
+            outs = dict(c.outputs)
+        else:
+            p = f"parked_{y}"
+            while p in c.variables:
+                p = "_" + p
+            extra = [f"!{p}", f"G ({p} -> X {p})", f"G ({p} -> !{y})", f"G F {p}"]
+            a, g = list(assumptions), list(c.guarantees) + [ltl.parse(f) for f in extra]
+            outs = {**c.outputs, p: "bool"}
+        if invariants:
+            a, g = _invariants_next(a, c.inputs), _invariants_next(g)
+        return Contract(c.name, dict(c.inputs), outs, a, g)
 
     def realizable(y, mode, assumptions, controller=False):
         return backends.check(Realizable(strengthened(y, mode, assumptions)), backend,
                               controller=controller, counter_strategy=False, **options)
 
+    def lazy_somewhere(y, assumptions):
+        """True when the component wins the ``eventually`` strengthening from
+        some reachable state, None when unknown."""
+        w = backends.check(Realizable(strengthened(y, "eventually", assumptions, True)),
+                           backend, controller=False, counter_strategy=False,
+                           reachable=True, **options)
+        n = w.details.get("reachable_winning")
+        if w.status not in (REALIZABLE, UNREALIZABLE) or n is None:
+            return None, w
+        return n > 0, w
+
+    def lazy_status(y, assumptions):
+        found, _ = lazy_somewhere(y, assumptions)
+        return UNKNOWN if found is None else (REALIZABLE if found else UNREALIZABLE)
+
     for y in targets:
+        decided = False
         for mode in ("never", "eventually"):
             r = realizable(y, mode, c.assumptions, controller=True)
             if r.status == REALIZABLE:
@@ -355,10 +457,25 @@ def is_vacuous(contract: Contract, outputs=None, core: bool = False, backend: st
                     v.core = _assumption_core(c, lambda a, y=y, mode=mode:
                                               realizable(y, mode, a).status)
                 out.vacuous.append(v)
+                decided = True
                 break
             if r.status != UNREALIZABLE:
                 unknown.append(f"{y}: {r.reason or r.status}")
+                decided = True
                 break
+        if decided:
+            continue
+        found, w = lazy_somewhere(y, c.assumptions)
+        if found is None:
+            unknown.append(f"{y}: slugs did not give its winning positions: "
+                           + (w.reason or "no count in its output"))
+        elif found:
+            v = VacuousOutput(y, "eventually", named.get(y, []), None,
+                              forced_from="a reachable state",
+                              winning_cubes=list(w.details.get("winning_cubes", [])))
+            if core:
+                v.core = _assumption_core(c, lambda a, y=y: lazy_status(y, a))
+            out.vacuous.append(v)
     if out.vacuous:
         out.status = VACUOUS
     elif unknown:

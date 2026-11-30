@@ -33,6 +33,20 @@ Fixed:
   first (together they gave true for a formula that is not, z3 5.1 and 5.3),
   and a result that z3 finds different from the quantified formula is not
   used.
+- `is_well_separated` follows Def. 4 of Maoz and Ringert in full: a contract
+  whose environment can be forced to violate its assumptions from some
+  reachable state, not from every initial state, was reported `separated`.
+  When the violation cannot be forced from every initial state, slugs now
+  gives the winning positions among the reachable states
+  (`--analyzeInitialPositions --restrictToReachableStates`), and one of them
+  makes the contract `not_separated`; `details["forced_from"]` says which
+  case holds.
+- `is_vacuous` asks its questions from the reachable states as well, as
+  `is_well_separated` does: an output that the component cannot give up
+  from every initial state, but can give up for ever from some reachable
+  state, is `vacuous` with `forced_from` "a reachable state" and some of
+  those states in `winning_cubes` (no controller then). The verdict no
+  longer depends on which strategy slugs extracts.
 
 ## 0.7.2 (2026-11-02)
 

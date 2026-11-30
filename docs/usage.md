@@ -1068,10 +1068,14 @@ it forces the violation (Def. 4 of Maoz and Ringert): a violation it can
 force only by breaking its own guarantees is not a defect of the
 assumptions. `with_guarantees=False` leaves the guarantees out (Def. 2, the
 default before 0.3.2). `core=True` gives a
-minimal set of assumptions that causes the problem. The check is one call
-to slugs. It detects the violations that can be forced from every initial
-state; those forced only from some reachable state need the winning region,
-which slugs does not give.
+minimal set of assumptions that causes the problem. The check first asks
+slugs whether the violation can be forced from every initial state (with the
+controller that forces it). When it cannot, it asks slugs for the winning
+positions of the component among the states reachable from the initial terms
+through the safety terms of both players: the contract is not well-separated
+when one of them is winning. `details["forced_from"]` says which case holds
+(`every initial state` or `a reachable state`, with some of those states in
+`details["winning_cubes"]`). The check is one or two calls to slugs.
 
 ### Vacuity
 
@@ -1079,11 +1083,19 @@ A contract is vacuous when the component can win without an output that a
 liveness guarantee asks for: the guarantee is discharged by the assumptions
 and obliges nothing. `is_vacuous(c)` checks it as a strengthening of the
 guarantees (Bloem, Chockler, Ebrahimi, and Strichman, FMSD 2021), with at
-most two calls to slugs per output y:
+most three calls to slugs per output y:
 
 - never: Real(A, G + {G !y}), a winning strategy never sets y;
 - eventually: Real(A, G + {!p, G (p -> X p), G (p -> !y), G F p}) with a
-  fresh output p, a winning strategy stops setting y from some step on.
+  fresh output p, a winning strategy stops setting y from some step on;
+- from a reachable state, as for well-separation: when both fail from every
+  initial state, slugs gives the winning positions of the eventually game
+  among the states reachable from the initial terms through the safety
+  terms of both players, and y is vacuous when one of them is winning (the
+  play can reach that state, and from there the component wins without y).
+  `forced_from` of the vacuous output says which case holds, with some of
+  those states in `winning_cubes` and no strategy. The verdict does not
+  depend on which strategy slugs extracts.
 
 The outputs checked are those that occur only positively in a justice
 guarantee, or the `outputs` given. The result is `vacuous` with each vacuous
