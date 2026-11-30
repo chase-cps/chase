@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 
 from . import ltl
 from .contract import Contract
@@ -243,6 +244,9 @@ def _acsl_blocks(original: str) -> list:
     return out
 
 
+_warned = set()
+
+
 def _read(path: str) -> tuple:
     """The functions of the file, each (name, its first line, its signature,
     the name of its return value, {"requires", "ensures": [(formula, first
@@ -253,7 +257,7 @@ def _read(path: str) -> tuple:
     stripped = list(original)
     line = lambda i: text.count("\n", 0, i) + 1
     acsl = _acsl_blocks(original)
-    found = []
+    found, skipped = [], []
     for name, start, end in _functions(text):
         clauses = {"requires": [], "ensures": [], "assigns": []}
         # an ACSL contract: the comment just before the function
@@ -268,7 +272,21 @@ def _read(path: str) -> tuple:
             for i in range(m.start(), stop):
                 if stripped[i] != "\n":
                     stripped[i] = " "
-        sig = _signature(_blank_comments("".join(stripped)), name)
+        try:
+            sig = _signature(_blank_comments("".join(stripped)), name)
+            for t in [p.type for p in sig.parameters] + ([sig.returns] if sig.returns != "void" else []):
+                _type(t, None)
+        except CProgramError as err:
+            # a function with no clause that CHASE cannot read (an array, a
+            # struct): left out with a warning; one with clauses is an error
+            if any(clauses.values()) or mine:
+                raise CProgramError(f"{os.path.basename(path)}, line {line(start)}: {err}") from None
+            reason = str(err).removeprefix(f"{name}: ")
+            if (os.path.abspath(path), name, reason) not in _warned:   # the file is read more than once
+                _warned.add((os.path.abspath(path), name, reason))
+                print(f"warning: line {line(start)}: {name} not read ({reason})", file=sys.stderr)
+            skipped.append(name)
+            continue
         pointers = {p.name for p in sig.parameters if p.pointer}
         result = f"{name}_out" if sig.returns != "void" else None
         def clause(e, at, acsl=False):     # an error says where: the file, the line, the function
@@ -284,6 +302,10 @@ def _read(path: str) -> tuple:
                 if f:
                     read[k].append((f, a, b))
         found.append((name, line(start), sig, result, read))
+    if not found and skipped:
+        raise CProgramError(f"none of the functions of {os.path.basename(path)} is read: CHASE "
+                            "reads a function whose parameters and result are numbers or "
+                            "Booleans, or pointers to one of them")
     if not found:
         raise CProgramError(f"{os.path.basename(path)} defines no function")
     return found, "".join(stripped)
