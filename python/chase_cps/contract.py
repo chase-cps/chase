@@ -582,7 +582,7 @@ class Contract:
         return _algebra("merging", self, other, name)
 
     def divide(self, other: "Contract", name: str | None = None, discharge: bool = False,
-               backend: str = "auto", **options) -> "Contract":
+               backend: str = "auto", eliminate: bool = False, **options) -> "Contract":
         """Largest C such that other || C refines self:
         (A1 & G2, (G1 & A2) | !(A1 & G2)), with the contracts saturated
         (Incer et al., MEMOCODE 2018).
@@ -596,8 +596,29 @@ class Contract:
         quotient. Then the terms implied by the others are dropped as in
         ``remove_redundant``. Each test is one implication check (nuXmv or
         NuSMV; ``backend`` and ``options`` as for the checks).
+
+        With ``eliminate=True``, the variables p shared by the two contracts
+        off the interface of the quotient (outputs of both, inputs of both)
+        are eliminated. With saturated guarantees Gi = Ai -> Gi, C1 = self,
+        and C2 = other, the closed form is
+
+            A' = exists p. (A1 & G2)
+            G' = forall p. (A1 & G2 -> A2 & G1)
+
+        Without temporal operators it is computed exactly
+        (``chase_cps.elimination``). For GR(1) terms, G' is
+        forall p. (A1 -> A2) & forall p. (A1 & G2 -> G1), the same formula
+        without the saturated form, and A' is exists p. (A1 & G2) when the
+        first conjunct is true, else exists p. A1 (sound);
+        ``chase_cps.cave`` computes them soundly (Narter, Zhao, Incer, arXiv
+        2610.37534). The guarantees are then simplified where the
+        assumptions hold.
         """
         name = name or f"{self.name}_div_{other.name}"
+        if eliminate:
+            if discharge:
+                raise ValueError("divide: discharge and eliminate are exclusive")
+            return _divide_eliminating(self, other, name)
         if discharge:
             return _divide_terms(self, other, name, backend, **options)
         return _algebra("quotient", self, other, name)
@@ -863,6 +884,89 @@ def _merge_terms(c1: Contract, c2: Contract, name: str, backend: str,
                  list(c1.assumptions) + list(c2.assumptions),
                  list(c1.guarantees) + list(c2.guarantees))
     return remove_redundant(c, backend, **options).contract
+
+
+def _divide_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
+    """The quotient c1 / c2 eliminating the variables off its interface (see
+    Contract.divide)."""
+    from . import cave
+    from .backends.z3 import static
+    from .checks import _merge_vars
+    refused = []
+    for c in (c1, c2):
+        for kind, terms in (("assumption", c.assumptions), ("guarantee", c.guarantees)):
+            refused += [f"  {c.name}, {kind} {ltl.to_str(t)}: {why}"
+                        for t, why in cave.unsupported(terms, c.variables)]
+    if refused:
+        raise cave.EliminationError(
+            f"divide(eliminate=True) does not support {len(refused)} "
+            f"term{'s' if len(refused) > 1 else ''} of {c1.name} and {c2.name}:\n"
+            + "\n".join(refused) + f"\n{cave.SUPPORTED} divide() and "
+            f"divide(discharge=True) take every contract.")
+    c1, c2 = _ranges_joined(c1, c2)
+    types = _merge_vars(c1, c2)
+    hidden = (set(c1.outputs) & set(c2.outputs)) | (set(c1.inputs) & set(c2.inputs))
+    outputs = _outputs("quotient", c1, c2)
+    if all(static(t) for c in (c1, c2) for t in c.assumptions + c.guarantees):
+        assumptions, guarantees = _divide_closed_form(c1, c2, hidden, types)
+    else:
+        assumptions, guarantees = _divide_gr1(c1, c2, hidden, types)
+    keep = {v: t for v, t in types.items() if v not in hidden}
+    return Contract(name, {v: t for v, t in keep.items() if v not in outputs},
+                    {v: t for v, t in keep.items() if v in outputs}, assumptions, guarantees)
+
+
+def _divide_closed_form(c1: Contract, c2: Contract, hidden: set, types: dict
+                        ) -> tuple[list, list]:
+    """The quotient of contracts whose terms read one step only: the closed
+    form, exact, with the saturated guarantees Gi = Ai -> Gi,
+
+        A' = exists p. (A1 & G2)
+        G' = forall p. (A1 & G2 -> A2 & G1)
+
+    then the guarantees simplified where the assumptions hold."""
+    from . import elimination
+    a1, a2 = list(c1.assumptions), list(c2.assumptions)
+    g1, g2 = list(c1.saturate().guarantees), list(c2.saturate().guarantees)
+    assumptions = elimination.exists(a1 + g2, [], hidden, types)
+    guarantees = elimination.forall(a2 + g1, a1 + g2, hidden, types)
+    return assumptions, _distinct(elimination.simplify(guarantees, assumptions, types))
+
+
+def _divide_gr1(c1: Contract, c2: Contract, hidden: set, types: dict) -> tuple[list, list]:
+    """The quotient of GR(1) contracts, from the closed form with the
+    saturated guarantees: G' = forall p. (A1 & (A2 -> G2) -> A2 & G1) is
+
+        forall p. (A1 -> A2) & forall p. (A1 & G2 -> G1)
+
+    without the saturated form, which is not GR(1). A' = exists p.
+    (A1 & (A2 -> G2)) is exists p. (A1 & G2) when A1 -> A2 for every p,
+    else it implies exists p. A1, which is taken (sound). Each quantifier is
+    eliminated term by term over GR(1) windows (``chase_cps.cave``, Narter
+    et al., arXiv 2610.37534), which is sound."""
+    from . import cave
+    a1, g1 = list(c1.assumptions), list(c1.guarantees)
+    a2, g2 = list(c2.assumptions), list(c2.guarantees)
+    need = cave.refine(a2, a1, hidden, types)          # forall p. (A1 -> A2)
+    give = cave.refine(g1, a1 + g2, hidden, types)     # forall p. (A1 & G2 -> G1)
+    left = sorted(set().union(set(), *map(ltl.variables, need + give)) & hidden)
+    if left:
+        raise cave.EliminationError(f"cannot eliminate {left} from the guarantees of the "
+                                    f"quotient of {c1.name} by {c2.name}")
+    if need:            # A1 -> A2 is not shown for every p
+        assumptions = cave.relax(a1, [], hidden, types)
+    else:
+        assumptions = cave.relax(g2, a1, hidden, types)
+    assumptions = [a for a in assumptions if not ltl.variables(a) & hidden]
+    return assumptions, _distinct(cave.simplify(need + give, assumptions, types))
+
+
+def _distinct(terms: list) -> list:
+    out: list = []
+    for t in terms:
+        if t not in out:
+            out.append(t)
+    return out
 
 
 def _divide_terms(c1: Contract, c2: Contract, name: str, backend: str,

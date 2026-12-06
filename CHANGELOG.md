@@ -24,6 +24,12 @@ Added:
   G' = exists p. (G1 & G2), A' = (A1 | !exists p, O. (G1 & G2)) &
   forall p, O. (G1 & G2 -> A2). Without temporal operators it is computed
   exactly; for GR(1) it reduces to A' = A1 & forall p, O. (A1 & G1 -> A2).
+- `divide(eliminate=True)`: the quotient with the variables off its
+  interface eliminated, from A' = exists p. (A1 & G2),
+  G' = forall p. (A1 & G2 -> A2 & G1) with saturated guarantees. Exact
+  without temporal operators; for GR(1), G' is forall p. (A1 -> A2) &
+  forall p. (A1 & G2 -> G1), and A' is exists p. (A1 & G2), or exists p. A1
+  when A1 -> A2 is not shown (sound). Gives Table 2 of arXiv 2610.37534.
 - `chase_cps.elimination`: `forall` and `exists` by z3, also used by
   `chase_cps.cave`; divisions by a variable are supported. Tested on Fig. 1
   of Nuzzo et al., MEMOCODE 2014.
