@@ -29,7 +29,7 @@ pytestmark = needs_z3
 
 if HAS_Z3:
     import z3
-    from chase_cps import cave
+    from chase_cps import cave, elimination
     from chase_cps.backends.z3 import Encoding
 
 RUNS = int(os.environ.get("CHASE_PROPERTY_RUNS", "12"))
@@ -215,13 +215,62 @@ def test_assumptions_that_become_false_are_reported():
         gen.compose(c2, eliminate=True)
 
 
+# Without temporal operators: the closed form ----------------------------------
+
+# Nuzzo, Iannopollo, Tripakis, and Sangiovanni-Vincentelli, "Are interface
+# theories equivalent to contract theories?", MEMOCODE 2014, pp. 104-113,
+# doi:10.1109/MEMCOD.2014.6961848, Fig. 1: a legacy block L feeds a division
+# Div. G' = exists y. (G1 & G2), A' = (A1 | !G') & forall y. (G1 & G2 -> A2).
+
+def test_closed_form_division_example():
+    R = "real"
+    legacy = Contract.from_strings(name="L", inputs={"x": R}, outputs={"y": R},
+                                   guarantees=["y > x"])
+    div = Contract.from_strings(name="Div", inputs={"y": R}, outputs={"z": R},
+                                assumptions=["y != 0"], guarantees=["z = 1 / y | y = 0"])
+    system = legacy.compose(div, eliminate=True)
+    assert system.inputs == {"x": R} and system.outputs == {"z": R}
+    types = {"x": R, "z": R}
+    e = Encoding(types)
+    a, g = (z3.And(*[e.formula(t) for t in ts])
+            for ts in (system.assumptions, system.guarantees))
+    x, z = e.formula(ltl.parse("x")), e.formula(ltl.parse("z"))
+    # A' = forall y. (y > x & (z = 1/y | y = 0) -> y != 0) = x >= 0
+    assert equivalent(a, x >= 0)
+    # G' = exists y. (y > x & (z = 1/y | y = 0)) = (z != 0 & 1/z > x) | x < 0,
+    # and where A' holds, z != 0 & 1/z > x
+    exact = z3.Or(z3.And(z != 0, 1 / z > x), x < 0)
+    both = terms("y > x", "z = 1 / y | y = 0")
+    relaxed = elimination.exists(both, [], {"y"}, {**types, "y": R})
+    assert equivalent(z3.And(*[e.formula(t) for t in relaxed]), exact)
+    assert equivalent(z3.And(x >= 0, g), z3.And(x >= 0, exact))
+
+
+@needs_all
+@pytest.mark.parametrize("seed", range(RUNS))
+def test_closed_form_abstracts_the_composition(seed):
+    # Without temporal operators the closed form is used; the composition
+    # refines it.
+    rnd = random.Random(3000 + seed)
+
+    def static(names):
+        return [_core(rnd, names).replace("X ", "") for _ in range(rnd.randint(0, 2))]
+    c1 = Contract.from_strings(name="C1", inputs={"a": B}, outputs={"m": B},
+                               assumptions=static(["a"]), guarantees=static(["a", "m"]))
+    c2 = Contract.from_strings(name="C2", inputs={"m": B}, outputs={"b": B},
+                               assumptions=static(["m"]), guarantees=static(["m", "b"]))
+    system = c1.compose(c2, eliminate=True)
+    assert not set().union(*map(ltl.variables, system.assumptions + system.guarantees)) & {"m"}
+    assert refines(c1.compose(c2), system).status == "valid"
+
+
 def test_checks_of_z3_end(monkeypatch):
     # A check that z3 does not finish in time counts as not proved.
     x = z3.Real("x")
-    monkeypatch.setattr(cave, "CHECK_MS", 1)
+    monkeypatch.setattr(elimination, "CHECK_MS", 1)
     hard = z3.ForAll([x], x * x * x * x * x - 3 * x + 1 != z3.Real("y") * x)
-    assert cave._valid(hard) in (True, False)
-    assert cave._valid(z3.BoolVal(True))
+    assert elimination._valid(hard) in (True, False)
+    assert elimination._valid(z3.BoolVal(True))
 
 
 def test_compose_eliminate_errors():
