@@ -344,12 +344,15 @@ warning says so. Each z3 call has a time limit (`chase_cps.elimination.QE_MS`,
 `CHECK_MS`); a check without an answer counts as not proved.
 
 The result comes from the closed form, with saturated guarantees
-Gi = Ai -> Gi, c1 driving c2, and p the connecting variables:
-G' = exists p. (G1 & G2) and A' = (A1 | !G') & forall p. (G1 & G2 -> A2).
-Without temporal operators it is computed exactly, and A' may name the
-outputs. For GR(1) terms the saturated form is not GR(1); case by case on
-A1, dropping the case where c2 cannot meet G2 (sound), it is
-A' = A1 & forall p. (A1 & G1 -> A2), with G' as above. Example (Nuzzo et
+Gi = Ai -> Gi, c1 driving c2, p the connecting variables, and the outputs O
+of the composition eliminated from the assumptions, which name the inputs
+only (assumption projection, Nuzzo et al., MEMOCODE 2014):
+G' = exists p. (G1 & G2) and
+A' = (A1 | !exists p, O. (G1 & G2)) & forall p, O. (G1 & G2 -> A2).
+The composition refines the result. Without temporal operators it is
+computed exactly. For GR(1) terms the saturated form is not GR(1); case by
+case on A1, dropping the case where c2 cannot meet G2 (sound), it is
+A' = A1 & forall p, O. (A1 & G1 -> A2), with G' as above. Example (Nuzzo et
 al., MEMOCODE 2014, Fig. 1):
 
 ```python

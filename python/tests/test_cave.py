@@ -246,6 +246,19 @@ def test_closed_form_division_example():
     assert equivalent(z3.And(x >= 0, g), z3.And(x >= 0, exact))
 
 
+def test_closed_form_assumptions_name_the_inputs_only():
+    # (A1 & A2) | !(G1 & G2) is x | !z here; z is an output, so the
+    # assumptions are projected on the inputs (Nuzzo et al., Theorem 3.3).
+    c1 = Contract.from_strings(name="C1", inputs={"x": B}, outputs={"y": B},
+                               assumptions=["x"], guarantees=["y"])
+    c2 = Contract.from_strings(name="C2", inputs={"y": B}, outputs={"z": B},
+                               guarantees=["z"])
+    system = c1.compose(c2, eliminate=True)
+    e = Encoding({"x": B, "z": B})
+    a = z3.And(*[e.formula(t) for t in system.assumptions])
+    assert equivalent(a, e.formula(ltl.parse("x")))
+
+
 @needs_all
 @pytest.mark.parametrize("seed", range(RUNS))
 def test_closed_form_abstracts_the_composition(seed):
