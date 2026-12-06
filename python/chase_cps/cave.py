@@ -15,7 +15,8 @@ Definition 4.1, Algorithms 1 and 2): the initial term, the invariant, and
 each liveness term are solved apart, each over the finite window of steps
 that it reads, with the invariant of the context at each of these steps
 (the shifted invariant). A window is a formula over the values of the
-variables at steps 0..h, which z3 eliminates (``qe2``). The result is GR(1)
+variables at steps 0..h, from which ``chase_cps.elimination`` eliminates
+the variables with z3 (``forall_z3`` and ``exists_z3``). The result is GR(1)
 and sound: by refinement it implies the exact answer, by relaxation it is
 implied by it. It need not be exact: a term that needs the steps before the
 window, or two liveness terms at once, is not used.
@@ -26,27 +27,17 @@ The variables are Booleans, reals, and integer ranges; words and
 
 from __future__ import annotations
 
-from fractions import Fraction
 
 from . import ltl
 from .backends.z3 import Encoding, _z3 as z3, bounded
+from .elimination import (QE_MS, CHECK_MS, EliminationError, _conjuncts, _simplified,  # noqa: F401
+                          _step_of, _steps, _under, _unsat, _valid, exists_z3, forall_z3, to_ltl)
 from .gr1 import gr1_kind
-
-QE_TACTICS = ("qe2", "qe")
-QE_MS = 60000           # one quantifier elimination
-CHECK_MS = 10000        # one validity or satisfiability check
-SIMPLIFY_MS = 2000
 
 
 SUPPORTED = ("The variable elimination supports GR(1) terms only: an initial term "
              "(with X; no G, F, U, R), G f, and G F f, where f has no temporal operator "
              "but X and x', over Booleans, reals, and integer ranges (no words, no past).")
-
-
-class EliminationError(ValueError):
-    """Raised when the variables cannot be eliminated: a term not GR(1), a
-    type that is not supported, or a result that z3 does not give without
-    quantifiers."""
 
 
 # GR(1) terms -----------------------------------------------------------------
@@ -149,178 +140,12 @@ class _Window:
     def forall(self, drop: set[str], context, phi):
         """Psi without the copies of ``drop`` with context & Psi -> phi."""
         xs = self.copies(drop)
-        hyp = z3.And(self.ranges(xs), context)
-        return _eliminate(z3.ForAll, xs, z3.Implies(hyp, phi),
-                          lambda psi: z3.Implies(z3.And(hyp, psi), phi))
+        return forall_z3(xs, [self.ranges(xs), context], phi)
 
     def exists(self, drop: set[str], context, phi):
         """Psi without the copies of ``drop`` with context & phi -> Psi."""
         xs = self.copies(drop)
-        hyp = z3.And(self.ranges(xs), context, phi)
-        return _eliminate(z3.Exists, xs, hyp, lambda psi: z3.Implies(hyp, psi))
-
-
-def _eliminate(quantifier, xs, body, sound):
-    """The quantifier-free form of quantifier(xs, body). Each result of z3 is
-    checked against ``sound`` (the defining implication, which must be
-    valid) before it is used: ``simplify`` before ``qe2`` has given wrong
-    results (z3 5.1 and 5.3), so it is not run before the elimination."""
-    if not xs:
-        return z3.simplify(body)
-    for qe in QE_TACTICS:
-        goal = z3.Goal()
-        goal.add(quantifier(xs, body))
-        try:
-            result = z3.TryFor(z3.Then(qe, "simplify", "ctx-simplify"), QE_MS)(goal)
-        except z3.Z3Exception:      # also when QE_MS has passed
-            continue
-        parts = [z3.And(*g) if len(g) else z3.BoolVal(True) for g in result]
-        f = parts[0] if len(parts) == 1 else z3.Or(*parts)
-        if _has_quantifier(f) or not _valid(sound(f)):
-            continue
-        g = _simplified(f)
-        return g if _valid(sound(g)) else f
-    raise EliminationError(f"z3 could not eliminate {sorted(str(x) for x in xs)} "
-                           f"(within {QE_MS // 1000} s for each tactic)")
-
-
-def _simplified(f):
-    """An equivalent formula with the parts implied by the others removed
-    (z3 ``ctx-solver-simplify``, within SIMPLIFY_MS), or f."""
-    goal = z3.Goal()
-    goal.add(f)
-    try:
-        result = z3.TryFor(z3.Tactic("ctx-solver-simplify"), SIMPLIFY_MS)(goal)
-    except z3.Z3Exception:
-        return f
-    parts = [z3.And(*g) if len(g) else z3.BoolVal(True) for g in result]
-    return z3.simplify(parts[0] if len(parts) == 1 else z3.Or(*parts))
-
-
-def _has_quantifier(f) -> bool:
-    if z3.is_quantifier(f):
-        return True
-    return any(_has_quantifier(c) for c in f.children())
-
-
-def _valid(f) -> bool:
-    """Whether z3 proves f within CHECK_MS. Without an answer f is not
-    taken as valid, which keeps every use sound."""
-    return _unsat(z3.Not(f))
-
-
-def _unsat(f) -> bool:
-    """Whether z3 proves that f has no model within CHECK_MS."""
-    s = z3.Solver()
-    s.set("timeout", CHECK_MS)
-    s.add(f)
-    return s.check() == z3.unsat
-
-
-# From z3 back to LTL -----------------------------------------------------------
-
-def _step_of(v) -> tuple[str, int]:
-    name = v.decl().name()
-    if "@" in name:
-        base, k = name.rsplit("@", 1)
-        return base, int(k)
-    return name, 0
-
-
-def _steps(f) -> set[int]:
-    if z3.is_const(f) and f.decl().kind() == z3.Z3_OP_UNINTERPRETED:
-        return {_step_of(f)[1]}
-    out: set[int] = set()
-    for c in f.children():
-        out |= _steps(c)
-    return out
-
-
-def _x(node: ltl.Node, k: int) -> ltl.Node:
-    for _ in range(k):
-        node = ltl.Unary("X", node)
-    return node
-
-
-def _term(f, base: int) -> ltl.Node:
-    """An arithmetic term read at step ``base``: a variable one step after
-    is primed, n steps before is past(x, n)."""
-    if z3.is_rational_value(f) or z3.is_int_value(f):
-        value = Fraction(f.as_fraction()) if z3.is_rational_value(f) else Fraction(f.as_long())
-        value = ltl.number(value)
-        return ltl.Unary("neg", ltl.Num(-value)) if value < 0 else ltl.Num(value)
-    if z3.is_const(f) and f.decl().kind() == z3.Z3_OP_UNINTERPRETED:
-        name, k = _step_of(f)
-        if k == base:
-            return ltl.Var(name)
-        if k == base + 1:
-            return ltl.Var(name, primed=True)
-        if k < base:
-            return ltl.Unary(f"past {base - k}", ltl.Var(name))
-        raise EliminationError(f"{f} cannot be read at step {base}")
-    kind = f.decl().kind()
-    args = [_term(c, base) for c in f.children()]
-    if kind == z3.Z3_OP_TO_REAL:
-        return args[0]
-    if kind == z3.Z3_OP_UMINUS:
-        return ltl.Unary("neg", args[0])
-    ops = {z3.Z3_OP_ADD: "+", z3.Z3_OP_SUB: "-", z3.Z3_OP_MUL: "*", z3.Z3_OP_DIV: "/"}
-    if kind in ops:
-        node = args[0]
-        for a in args[1:]:
-            node = ltl.Binary(ops[kind], node, a)
-        return node
-    raise EliminationError(f"the term {f} has no LTL form")
-
-
-def to_ltl(f) -> ltl.Node:
-    """A z3 formula over the values at steps (x, x@1, ...) as a core:
-    x@k is X^k x, and an atom comparing numbers of steps k and k+1 is
-    X^k of the atom with the variables of step k+1 primed."""
-    if z3.is_true(f):
-        return ltl.Const(True)
-    if z3.is_false(f):
-        return ltl.Const(False)
-    kind = f.decl().kind()
-    if z3.is_const(f) and kind == z3.Z3_OP_UNINTERPRETED:
-        name, k = _step_of(f)
-        return _x(ltl.Var(name), k)
-    args = f.children()
-    if kind == z3.Z3_OP_NOT:
-        return ltl.Unary("!", to_ltl(args[0]))
-    if kind in (z3.Z3_OP_AND, z3.Z3_OP_OR):
-        op = "&" if kind == z3.Z3_OP_AND else "|"
-        unit, zero = (True, False) if op == "&" else (False, True)
-        parts = [to_ltl(a) for a in args]
-        if ltl.Const(zero) in parts:
-            return ltl.Const(zero)
-        parts = [a for a in parts if a != ltl.Const(unit)]
-        if not parts:
-            return ltl.Const(unit)
-        node = parts[0]
-        for a in parts[1:]:
-            node = ltl.Binary(op, node, a)
-        return node
-    if kind == z3.Z3_OP_IMPLIES:
-        return ltl.Binary("->", to_ltl(args[0]), to_ltl(args[1]))
-    if kind == z3.Z3_OP_XOR:
-        return ltl.Binary("xor", to_ltl(args[0]), to_ltl(args[1]))
-    if kind == z3.Z3_OP_ITE and z3.is_bool(f):
-        c, a, b = (to_ltl(x) for x in args)
-        return ltl.Binary("|", ltl.Binary("&", c, a), ltl.Binary("&", ltl.Unary("!", c), b))
-    if kind in (z3.Z3_OP_EQ, z3.Z3_OP_IFF) and z3.is_bool(args[0]):
-        return ltl.Binary("<->", to_ltl(args[0]), to_ltl(args[1]))
-    if kind == z3.Z3_OP_DISTINCT and len(args) == 2 and z3.is_bool(args[0]):
-        return ltl.Unary("!", ltl.Binary("<->", to_ltl(args[0]), to_ltl(args[1])))
-    rel = {z3.Z3_OP_EQ: "=", z3.Z3_OP_DISTINCT: "!=", z3.Z3_OP_LE: "<=", z3.Z3_OP_LT: "<",
-           z3.Z3_OP_GE: ">=", z3.Z3_OP_GT: ">"}
-    if kind in rel and len(args) == 2:
-        steps = _steps(f)
-        base = min(steps) if steps else 0
-        if steps and max(steps) - base > 1:
-            base = max(steps) - 1       # the earlier steps as past(x, n)
-        return _x(ltl.Binary(rel[kind], _term(args[0], base), _term(args[1], base)), base)
-    raise EliminationError(f"the formula {f} has no LTL form")
+        return exists_z3(xs, [self.ranges(xs), context], phi)
 
 
 def _shifted_down(f):
@@ -377,16 +202,6 @@ def _lift(init, inv, liv: list[tuple[str, object]]) -> list[ltl.Node]:
             for c in _conjuncts(f):
                 add(ltl.Unary("G", to_ltl(c)))
     return out
-
-
-def _conjuncts(f) -> list:
-    """The conjuncts of f, none for true (or None), f itself for false."""
-    if f is None or z3.is_true(f):
-        return []
-    if z3.is_and(f):
-        parts = [c for g in f.children() for c in _conjuncts(g)]
-        return [f] if any(z3.is_false(c) for c in parts) else parts
-    return [f]
 
 
 def unsatisfiable(terms: list[ltl.Node]) -> list[ltl.Node]:
@@ -528,27 +343,6 @@ def simplify(terms: list[ltl.Node], context: list[ltl.Node], types: dict) -> lis
         out.append(c if wrap is None else ltl.Unary("G", c) if wrap == "G"
                    else ltl.Unary("G", ltl.Unary("F", c)))
     return out
-
-
-def _under(ctx, f):
-    """f with its Boolean parts that ctx makes true or false replaced by true
-    or false, so that ctx -> (f <-> result)."""
-    if _valid(z3.Implies(ctx, f)):
-        return z3.BoolVal(True)
-    if _valid(z3.Implies(ctx, z3.Not(f))):
-        return z3.BoolVal(False)
-    if z3.is_and(f) or z3.is_or(f):
-        unit = z3.is_and(f)
-        parts = [_under(ctx, c) for c in f.children()]
-        parts = [c for c in parts if not (z3.is_true(c) if unit else z3.is_false(c))]
-        if not parts:
-            return z3.BoolVal(unit)
-        g = parts[0] if len(parts) == 1 else (z3.And if unit else z3.Or)(*parts)
-        return f if g.eq(f) else g
-    if z3.is_not(f):
-        g = _under(ctx, f.children()[0])
-        return f if g.eq(f.children()[0]) else z3.Not(g)
-    return f
 
 
 def _strongest(cores: list) -> list:

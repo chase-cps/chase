@@ -18,6 +18,14 @@ Added:
   assumptions of the result became false. The z3 calls have time limits.
   A contract that it does not support is refused with every such term, its
   contract, the reason, and what is supported (`chase_cps.cave.SUPPORTED`).
+- `compose(eliminate=True)` starts from the closed form with saturated
+  guarantees: G' = exists p. (G1 & G2), A' = (A1 | !G') & forall p.
+  (G1 & G2 -> A2). Without temporal operators it is computed exactly; for
+  GR(1) it reduces to A' = A1 & forall p. (A1 & G1 -> A2), and the
+  assumptions now eliminate only the connecting variables.
+- `chase_cps.elimination`: `forall` and `exists` by z3, also used by
+  `chase_cps.cave`; divisions by a variable are supported. Tested on Fig. 1
+  of Nuzzo et al., MEMOCODE 2014.
 
 Fixed:
 
