@@ -599,17 +599,20 @@ class Contract:
 
         With ``eliminate=True``, the variables p shared by the two contracts
         off the interface of the quotient (outputs of both, inputs of both)
-        are eliminated. With saturated guarantees Gi = Ai -> Gi, C1 = self,
-        and C2 = other, the closed form is
+        are eliminated, and the assumptions name the inputs only: the outputs
+        O of the quotient are eliminated from them as well. With saturated
+        guarantees Gi = Ai -> Gi, C1 = self, and C2 = other, the result is
 
-            A' = exists p. (A1 & G2)
+            A' = exists p, O. (A1 & G2)
             G' = forall p. (A1 & G2 -> A2 & G1)
 
-        Without temporal operators it is computed exactly
+        with the strongest assumptions over the inputs and the weakest
+        guarantees; it refines the quotient, so C2 composed with it still
+        refines C1. Without temporal operators it is computed exactly
         (``chase_cps.elimination``). For GR(1) terms, G' is
         forall p. (A1 -> A2) & forall p. (A1 & G2 -> G1), the same formula
-        without the saturated form, and A' is exists p. (A1 & G2) when the
-        first conjunct is true, else exists p. A1 (sound);
+        without the saturated form, and A' is exists p, O. (A1 & G2) when the
+        first conjunct is true, else exists p, O. A1 (sound);
         ``chase_cps.cave`` computes them soundly (Narter, Zhao, Incer, arXiv
         2610.37534). The guarantees are then simplified where the
         assumptions hold.
@@ -908,42 +911,45 @@ def _divide_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
     hidden = (set(c1.outputs) & set(c2.outputs)) | (set(c1.inputs) & set(c2.inputs))
     outputs = _outputs("quotient", c1, c2)
     if all(static(t) for c in (c1, c2) for t in c.assumptions + c.guarantees):
-        assumptions, guarantees = _divide_closed_form(c1, c2, hidden, types)
+        assumptions, guarantees = _divide_closed_form(c1, c2, hidden, outputs, types)
     else:
-        assumptions, guarantees = _divide_gr1(c1, c2, hidden, types)
+        assumptions, guarantees = _divide_gr1(c1, c2, hidden, outputs, types)
     keep = {v: t for v, t in types.items() if v not in hidden}
     return Contract(name, {v: t for v, t in keep.items() if v not in outputs},
                     {v: t for v, t in keep.items() if v in outputs}, assumptions, guarantees)
 
 
-def _divide_closed_form(c1: Contract, c2: Contract, hidden: set, types: dict
-                        ) -> tuple[list, list]:
-    """The quotient of contracts whose terms read one step only: the closed
-    form, exact, with the saturated guarantees Gi = Ai -> Gi,
+def _divide_closed_form(c1: Contract, c2: Contract, hidden: set, outputs: set,
+                        types: dict) -> tuple[list, list]:
+    """The quotient of contracts whose terms read one step only, exact, with
+    the saturated guarantees Gi = Ai -> Gi and the outputs O of the quotient
+    eliminated from the assumptions:
 
-        A' = exists p. (A1 & G2)
+        A' = exists p, O. (A1 & G2)
         G' = forall p. (A1 & G2 -> A2 & G1)
 
     then the guarantees simplified where the assumptions hold."""
     from . import elimination
     a1, a2 = list(c1.assumptions), list(c2.assumptions)
     g1, g2 = list(c1.saturate().guarantees), list(c2.saturate().guarantees)
-    assumptions = elimination.exists(a1 + g2, [], hidden, types)
+    assumptions = elimination.exists(a1 + g2, [], hidden | outputs, types)
     guarantees = elimination.forall(a2 + g1, a1 + g2, hidden, types)
     return assumptions, _distinct(elimination.simplify(guarantees, assumptions, types))
 
 
-def _divide_gr1(c1: Contract, c2: Contract, hidden: set, types: dict) -> tuple[list, list]:
+def _divide_gr1(c1: Contract, c2: Contract, hidden: set, outputs: set, types: dict
+                ) -> tuple[list, list]:
     """The quotient of GR(1) contracts, from the closed form with the
     saturated guarantees: G' = forall p. (A1 & (A2 -> G2) -> A2 & G1) is
 
         forall p. (A1 -> A2) & forall p. (A1 & G2 -> G1)
 
     without the saturated form, which is not GR(1). A' = exists p.
-    (A1 & (A2 -> G2)) is exists p. (A1 & G2) when A1 -> A2 for every p,
-    else it implies exists p. A1, which is taken (sound). Each quantifier is
-    eliminated term by term over GR(1) windows (``chase_cps.cave``, Narter
-    et al., arXiv 2610.37534), which is sound."""
+    (A1 & (A2 -> G2)), with the outputs O of the quotient eliminated as
+    well, is exists p, O. (A1 & G2) when A1 -> A2 for every p, else it
+    implies exists p, O. A1, which is taken (sound; Algorithm 5 of the
+    paper). Each quantifier is eliminated term by term over GR(1) windows
+    (``chase_cps.cave``, Narter et al., arXiv 2610.37534), which is sound."""
     from . import cave
     a1, g1 = list(c1.assumptions), list(c1.guarantees)
     a2, g2 = list(c2.assumptions), list(c2.guarantees)
@@ -954,10 +960,10 @@ def _divide_gr1(c1: Contract, c2: Contract, hidden: set, types: dict) -> tuple[l
         raise cave.EliminationError(f"cannot eliminate {left} from the guarantees of the "
                                     f"quotient of {c1.name} by {c2.name}")
     if need:            # A1 -> A2 is not shown for every p
-        assumptions = cave.relax(a1, [], hidden, types)
+        assumptions = cave.relax(a1, [], hidden | outputs, types)
     else:
-        assumptions = cave.relax(g2, a1, hidden, types)
-    assumptions = [a for a in assumptions if not ltl.variables(a) & hidden]
+        assumptions = cave.relax(g2, a1, hidden | outputs, types)
+    assumptions = [a for a in assumptions if not ltl.variables(a) & (hidden | outputs)]
     return assumptions, _distinct(cave.simplify(need + give, assumptions, types))
 
 

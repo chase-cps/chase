@@ -257,6 +257,8 @@ def test_closed_form_assumptions_name_the_inputs_only():
     e = Encoding({"x": B, "z": B})
     a = z3.And(*[e.formula(t) for t in system.assumptions])
     assert equivalent(a, e.formula(ltl.parse("x")))
+    q = system.divide(c2, eliminate=True)
+    assert not set().union(set(), *map(ltl.variables, q.assumptions)) & set(q.outputs)
 
 
 @needs_all
