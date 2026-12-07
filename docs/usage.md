@@ -350,7 +350,9 @@ only (assumption projection, Nuzzo et al., MEMOCODE 2014):
 G' = exists p. (G1 & G2) and
 A' = (A1 | !exists p, O. (G1 & G2)) & forall p, O. (G1 & G2 -> A2).
 The composition refines the result. Without temporal operators it is
-computed exactly. For GR(1) terms the saturated form is not GR(1); case by
+computed exactly, except when a variable divides a term: z3 gives a / 0 some
+value, and the elimination lets it take any, so the result is then sound
+only. For GR(1) terms the saturated form is not GR(1); case by
 case on A1, dropping the case where c2 cannot meet G2 (sound), it is
 A' = A1 & forall p, O. (A1 & G1 -> A2), with G' as above. Example (Nuzzo et
 al., MEMOCODE 2014, Fig. 1):
@@ -391,7 +393,8 @@ q = spec.divide(div, eliminate=True)    # assumes x >= 0; guarantees y > x
 
 `chase_cps.elimination.forall` and `exists` compute forall p. (context ->
 target) and exists p. (context & target) exactly by z3, for terms without
-temporal operators; `chase_cps.cave` uses them on its windows.
+temporal operators and without a division by a variable (with one, the
+result is sound only); `chase_cps.cave` uses them on its windows.
 
 `chase_cps.cave.refine(target, context, drop, types)` and
 `chase_cps.cave.relax(target, context, drop, types)` are the two
