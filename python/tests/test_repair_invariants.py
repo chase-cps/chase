@@ -214,11 +214,13 @@ def test_an_integer_variable_and_a_real_constant():
 
 @needs_nuxmv
 def test_copies_with_no_answer_go_on_with_the_other_methods():
-    # z3 gives no best value with integers and reals; the present values pass
+    # z3 before 5.5 gives no best value with integers and reals, and the
+    # other methods find that the present values pass; z3 5.5 gives one
     c = _c("K", {"n": (-2, 3)}, {}, [], ["G (n + 1 > c2)", "G (c3 + 1 >= c1 | c2 - 1 < 1)"],
            {"c1": 0, "c2": 0, "c3": 0})
     r = repair("consist", c, parameters={"c1": (-2, 3), "c2": (-2, 3), "c3": (-2, 3)})
-    assert r.status == "holds" and "copies" in r.reason
+    assert r.status == "holds"
+    assert r.method == "copies" or "copies" in r.reason
 
 
 @needs_nuxmv
