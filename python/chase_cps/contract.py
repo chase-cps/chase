@@ -504,19 +504,25 @@ class Contract:
         an abstraction of the composition: the closed form refines it, so a
         refinement proved on it holds for the composition.
 
-        With ``eliminate=True``, the variables that connect the two contracts
-        are eliminated, and the result has only the other variables (Incer
-        et al., Pacti, ACM TCPS 9(1), 2025, composition algorithm). The
-        assumptions of the receiving contract are refined with the
-        assumptions and guarantees of the driving one as context, and the
-        guarantees relaxed, by the GR(1) variable elimination of
-        ``chase_cps.cave`` (Narter, Zhao, Incer, arXiv 2610.37534); the
-        guarantees are then simplified where the assumptions of the result
-        hold (``chase_cps.cave.simplify``), which does not change the
-        contract. All the
-        terms must be GR(1), over Booleans, reals, and integer ranges, and
-        the contracts must not feed each other. The result is an abstraction
-        of the composition: the closed form refines it.
+        With ``eliminate=True``, the connecting variables p are eliminated
+        (one contract must drive the other; Booleans, reals, integer
+        ranges), and the assumptions name the inputs only: the outputs O of
+        the composition are eliminated from them as well (assumption
+        projection, Nuzzo et al., MEMOCODE 2014, Theorem 3.3). With saturated
+        guarantees Gi = Ai -> Gi and C1 driving C2, the result is
+
+            G' = exists p. (G1 & G2)
+            A' = (A1 | !exists p, O. (G1 & G2)) & forall p, O. (G1 & G2 -> A2)
+
+        with the weakest assumptions over the inputs; the composition
+        refines it, so a refinement proved on it holds for the composition.
+        Without temporal operators it is computed exactly
+        (``chase_cps.elimination``). For GR(1) terms, case by case on A1 and
+        dropping the case where C2 cannot meet G2 (sound), it is
+        A' = A1 & forall p, O. (A1 & G1 -> A2), with G' as above where A'
+        holds; ``chase_cps.cave`` computes it soundly (Narter, Zhao, Incer,
+        arXiv 2610.37534, Algorithm 4). The guarantees are then simplified
+        where the assumptions hold.
         """
         both = set(self.outputs) & set(other.outputs)
         if both:
@@ -669,6 +675,7 @@ def _single_term(c: Contract, formula, assumption: bool) -> Contract:
 def _compose_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
     """Composition eliminating the connecting variables (see Contract.compose)."""
     from . import cave
+    from .backends.z3 import static
     from .checks import _merge_vars
     other = "compose() and compose(discharge=True) take every contract."
     feeds12 = set(c1.outputs) & set(c2.inputs)
@@ -694,14 +701,85 @@ def _compose_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
     internal = feeds12 | feeds21
     outputs = (set(c1.outputs) | set(c2.outputs)) - internal
 
-    # The assumptions: those of the receiving contract are refined with the
-    # assumptions and guarantees of the driving one as context; they may name
-    # neither the connecting variables nor the outputs.
+    if internal and all(static(t) for c in (c1, c2) for t in c.assumptions + c.guarantees):
+        assumptions, guarantees = _compose_closed_form(c1, c2, internal, outputs, types)
+    else:
+        assumptions, guarantees = _compose_gr1(c1, c2, name, internal, outputs, types)
+
+    keep = {v: t for v, t in types.items() if v not in internal}
+    return Contract(name, {v: t for v, t in keep.items() if v not in outputs},
+                    {v: t for v, t in keep.items() if v in outputs}, assumptions, guarantees)
+
+
+def _compose_closed_form(c1: Contract, c2: Contract, internal: set, outputs: set,
+                         types: dict) -> tuple[list, list]:
+    """The assumptions and the guarantees of a composition of contracts whose
+    terms read one step only, exact, with the saturated guarantees
+    Gi = Ai -> Gi, C1 the driving contract, and the outputs O of the
+    composition eliminated from the assumptions:
+
+        G' = exists p. (G1 & G2)
+        A' = (A1 | !exists p, O. (G1 & G2)) & forall p, O. (G1 & G2 -> A2)
+
+    then the guarantees simplified where the assumptions hold, which does not
+    change the contract."""
+    from . import elimination
+    driver, receiver = (c1, c2) if set(c1.outputs) & internal else (c2, c1)
+    both = list(c1.saturate().guarantees) + list(c2.saturate().guarantees)
+    hidden = internal | outputs
+    relaxed = elimination.exists(both, [], internal, types)
+    a1 = list(driver.assumptions)
+    if set().union(set(), *map(ltl.variables, a1)) & hidden:
+        # A1 names p or O: A' = forall p, O. (G1 & G2 -> A1 & A2), the first
+        # line of the derivation, from which the formula above follows when
+        # A1 is free of them.
+        assumptions = elimination.forall(a1 + list(receiver.assumptions), both, hidden, types)
+    else:
+        excuse = []
+        if a1:
+            projected = elimination.exists(both, [], hidden, types)
+            g = ltl.Unary("!", ltl.conjunction(projected))
+            excuse = elimination.simplify([ltl.Binary("|", ltl.conjunction(a1), g)], [], types)
+        assumptions = excuse + elimination.forall(list(receiver.assumptions), both,
+                                                  hidden, types)
+    guarantees: list = []
+    for g in elimination.simplify(relaxed, assumptions, types):
+        if g not in guarantees:
+            guarantees.append(g)
+    return assumptions, guarantees
+
+
+def _compose_gr1(c1: Contract, c2: Contract, name: str, internal: set, outputs: set,
+                 types: dict) -> tuple[list, list]:
+    """The assumptions and the guarantees of a composition of GR(1)
+    contracts, from the closed form with the saturated guarantees
+    Gs = (A1 -> G1) & (A2 -> G2), C1 driving C2, A1 free of p, and the
+    outputs O of the composition eliminated from the assumptions:
+
+        A' = (A1 | !exists p, O. Gs) & forall p, O. (Gs -> A2)
+           = (A1 & forall p, O. (G1 -> A2)) | (!A1 & forall p, O. (A2 & !G2))
+        G' = exists p. Gs
+
+    The second disjunct (C2 cannot meet G2 whatever p and O, with A1 false)
+    is dropped, which is sound, and leaves
+    A' = A1 & forall p, O. (A1 & G1 -> A2) (Algorithm 4 of the paper),
+    without the saturated form. Where A' holds, A1, G1, A2, and G2 hold on
+    every trace of Gs, so G' = exists p. (G1 & G2) there. Each quantifier is
+    eliminated term by term over GR(1) windows (``chase_cps.cave``, Narter
+    et al., arXiv 2610.37534, Algorithms 1 and 2), which is sound."""
+    from . import cave
     if internal:
-        driver, receiver = (c1, c2) if feeds12 else (c2, c1)
+        driver, receiver = (c1, c2) if set(c1.outputs) & internal else (c2, c1)
+        named = sorted(set().union(set(), *map(ltl.variables, driver.assumptions)) & internal)
+        if named:
+            raise cave.EliminationError(
+                f"the assumptions of {driver.name} name {named}, which connect it to "
+                f"{receiver.name}: compose(eliminate=True) needs them free of these "
+                f"variables. compose() and compose(discharge=True) take every contract.")
+        # forall p, O. (A1 & G1 -> A2)
         refined = cave.refine(receiver.assumptions, driver.assumptions + driver.guarantees,
                               internal | outputs, types)
-        left = sorted(set().union(*map(ltl.variables, refined)) & (internal | outputs))
+        left = sorted(set().union(set(), *map(ltl.variables, refined)) & (internal | outputs))
         if left:
             raise cave.EliminationError(f"cannot eliminate {left} from the assumptions "
                                         f"of {receiver.name}")
@@ -712,26 +790,23 @@ def _compose_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
                 f"{sorted(internal | outputs)}, and the composition assumes "
                 f"{' & '.join(ltl.to_str(t) for t in lost)}: no environment meets them. "
                 f"The elimination reads each term over a window of a few steps, which is "
-                f"not always enough; compose(discharge=True) keeps the terms.", stacklevel=3)
+                f"not always enough; compose(discharge=True) keeps the terms.", stacklevel=4)
         assumptions = list(driver.assumptions) + refined
     else:
         assumptions = list(c1.assumptions) + list(c2.assumptions)
 
-    # The guarantees of the two contracts relaxed together (each window has
-    # the invariants of both), then simplified where the assumptions hold,
-    # which does not change the contract.
+    # exists p. (G1 & G2): the guarantees of the two contracts relaxed
+    # together (each window has the invariants of both).
     both = list(c1.guarantees) + list(c2.guarantees)
     relaxed = [g for g in cave.relax(both, both, internal, types)
                if not ltl.variables(g) & internal]
+    # The guarantees simplified where the assumptions hold, which does not
+    # change the contract.
     guarantees: list = []
     for g in cave.simplify(relaxed, assumptions, types):
         if g not in guarantees:
             guarantees.append(g)
-
-    keep = {v: t for v, t in types.items() if v not in internal}
-    return Contract(name, {v: t for v, t in keep.items() if v not in outputs},
-                    {v: t for v, t in keep.items() if v in outputs}, assumptions, guarantees)
-
+    return assumptions, guarantees
 
 def _compose_terms(c1: Contract, c2: Contract, name: str, backend: str,
                    **options) -> Contract:
