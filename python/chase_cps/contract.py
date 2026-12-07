@@ -698,7 +698,8 @@ def _single_term(c: Contract, formula, assumption: bool) -> Contract:
 
 def _compose_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
     """Composition eliminating the connecting variables (see Contract.compose)."""
-    from . import cave
+    from . import cave, elimination
+    elimination.need_z3("compose(eliminate=True)")
     from .backends.z3 import static
     from .checks import _merge_vars
     other = "compose() and compose(discharge=True) take every contract."
@@ -892,7 +893,8 @@ def _merge_terms(c1: Contract, c2: Contract, name: str, backend: str,
 def _divide_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
     """The quotient c1 / c2 eliminating the variables off its interface (see
     Contract.divide)."""
-    from . import cave
+    from . import cave, elimination
+    elimination.need_z3("divide(eliminate=True)")
     from .backends.z3 import static
     from .checks import _merge_vars
     refused = []

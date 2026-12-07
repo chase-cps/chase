@@ -378,6 +378,16 @@ def test_checks_of_z3_end(monkeypatch):
     assert elimination._valid(z3.BoolVal(True))
 
 
+def test_without_z3_the_elimination_says_so(monkeypatch):
+    monkeypatch.setattr(elimination, "z3", None)
+    a = Contract.from_strings(name="A", inputs={"x": B}, outputs={"m": B}, guarantees=["m"])
+    b = Contract.from_strings(name="Bc", inputs={"m": B}, outputs={"y": B}, guarantees=["y"])
+    with pytest.raises(cave.EliminationError, match=r"needs z3: pip install chase-cps\[z3\]"):
+        a.compose(b, eliminate=True)
+    with pytest.raises(cave.EliminationError, match="divide.eliminate=True. needs z3"):
+        b.divide(a, eliminate=True)
+
+
 def test_compose_eliminate_errors():
     a = Contract.from_strings(name="A", inputs={"x": B}, outputs={"y": B},
                               guarantees=["G (x U y)"])
