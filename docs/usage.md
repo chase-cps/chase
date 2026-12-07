@@ -373,6 +373,22 @@ system = gen.compose(use, eliminate=True)    # m is gone
 print(system)    # assumes true, guarantees G (req -> X ack) and G F ack
 ```
 
+`c1.divide(c2, eliminate=True)` eliminates the variables shared by c1 and
+c2 off the interface of the quotient (outputs of both, inputs of both), and
+the outputs O of the quotient from its assumptions. With saturated
+guarantees, A' = exists p, O. (A1 & G2) and
+G' = forall p. (A1 & G2 -> A2 & G1), exact without temporal operators; the
+result refines the quotient. For GR(1) terms, G' is forall p. (A1 -> A2) &
+forall p. (A1 & G2 -> G1), and A' is exists p, O. (A1 & G2) when the first
+conjunct is true, else exists p, O. A1 (sound). Dividing the system above by
+`div` gives back what L must do:
+
+```python
+spec = Contract.from_strings(name="S", inputs={"x": "real"}, outputs={"z": "real"},
+                             assumptions=["x >= 0"], guarantees=["z > 0 & x * z < 1"])
+q = spec.divide(div, eliminate=True)    # assumes x >= 0; guarantees y > x
+```
+
 `chase_cps.elimination.forall` and `exists` compute forall p. (context ->
 target) and exists p. (context & target) exactly by z3, for terms without
 temporal operators; `chase_cps.cave` uses them on its windows.

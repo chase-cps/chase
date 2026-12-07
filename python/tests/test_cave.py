@@ -257,6 +257,8 @@ def test_closed_form_assumptions_name_the_inputs_only():
     e = Encoding({"x": B, "z": B})
     a = z3.And(*[e.formula(t) for t in system.assumptions])
     assert equivalent(a, e.formula(ltl.parse("x")))
+    q = system.divide(c2, eliminate=True)
+    assert not set().union(set(), *map(ltl.variables, q.assumptions)) & set(q.outputs)
 
 
 @needs_all
@@ -275,6 +277,96 @@ def test_closed_form_abstracts_the_composition(seed):
     system = c1.compose(c2, eliminate=True)
     assert not set().union(*map(ltl.variables, system.assumptions + system.guarantees)) & {"m"}
     assert refines(c1.compose(c2), system).status == "valid"
+
+
+# Quotient: A' = exists p. (A1 & G2), G' = forall p. (A1 & G2 -> A2 & G1) --------
+
+def test_closed_form_quotient_example():
+    # The system of Nuzzo et al. (Fig. 1) divided by Div: what L must do.
+    R = "real"
+    system = Contract.from_strings(name="S", inputs={"x": R}, outputs={"z": R},
+                                   assumptions=["x >= 0"], guarantees=["z > 0 & x * z < 1"])
+    div = Contract.from_strings(name="Div", inputs={"y": R}, outputs={"z": R},
+                                assumptions=["y != 0"], guarantees=["z = 1 / y | y = 0"])
+    q = system.divide(div, eliminate=True)
+    assert q.inputs == {"x": R} and q.outputs == {"y": R}
+    e = Encoding({"x": R, "y": R})
+    a, g = (z3.And(*[e.formula(t) for t in ts]) for ts in (q.assumptions, q.guarantees))
+    x, y = e.formula(ltl.parse("x")), e.formula(ltl.parse("y"))
+    assert equivalent(a, x >= 0)
+    assert equivalent(z3.And(x >= 0, g), z3.And(x >= 0, y > x))     # G of L
+
+
+def target():
+    # C_T of Section 5 (d_s = 1, Delta_t = 1, eps = 1/2, v_prog = 3/2).
+    return Contract.from_strings(
+        name="CT", inputs={"d": R, "URG": B, "WRN": B}, outputs={"v": R},
+        assumptions=ENVIRONMENT + ["G (d >= 1.5)", "G (!URG & !WRN -> d >= 20)"],
+        guarantees=["G (v' <= d - 1)", "G F (!URG & !WRN & v' >= 1.5)"])
+
+
+def table2_quotient():
+    # Q = C_T / C_V in Table 2 of the paper.
+    clear = "!URG & !WRN"
+    e = (f"1.5 <= d & d <= 30 & (d <= 10 -> URG & !WRN) & (10 < d & d <= 15 -> WRN & !URG)"
+         f" & (d > 15 -> {clear}) & ({clear} -> d >= 20)")
+    return Contract.from_strings(
+        name="Q", inputs={"d": R, "URG": B, "WRN": B},
+        outputs={"u": R, "MOV": B, "DCL": B, "STP": B},
+        assumptions=[f"20 <= d & d <= 30 & {clear}", f"G ({e})", f"G F ({clear})"],
+        guarantees=["2 <= u & u <= 3",
+                    "G (0 <= u & u <= 6 & u <= d - 1.5 & (X STP -> u = 0) & (X DCL -> u <= 3)"
+                    " & (X MOV -> u >= 2))", f"G F ({clear} & u >= 2)", "G F MOV"])
+
+
+def test_aeb_quotient():
+    q = target().divide(vehicle(), eliminate=True)
+    assert q.inputs == {"d": R, "URG": B, "WRN": B}
+    assert q.outputs == {"u": R, "MOV": B, "DCL": B, "STP": B}
+    assert not set().union(*map(ltl.variables, q.assumptions + q.guarantees)) & {"v"}
+
+
+@needs_all
+def test_aeb_quotient_checks():
+    # Q is Table 2 (refinement both ways), the supervisor refines it, and the
+    # vehicle with Q refines C_T.
+    ct, cv = target(), vehicle()
+    q = ct.divide(cv, eliminate=True)
+    assert refines(q, table2_quotient()).status == "valid"
+    assert refines(table2_quotient(), q).status == "valid"
+    assert refines(supervisor(), q).status == "valid"
+    assert refines(cv.compose(q), ct).status == "valid"
+
+
+@needs_all
+@pytest.mark.parametrize("seed", range(RUNS))
+def test_quotient_refines_the_closed_form(seed):
+    # C1 (q -> p) and C2 (s -> p): p is eliminated. With temporal operators
+    # (GR(1)) and without (exact).
+    rnd = random.Random(4000 + seed)
+    for static in (False, True):
+        def draw(names):
+            ts = [ltl.to_str(t) for t in _formula(rnd, names)]
+            return [t.replace("X ", "").replace("G F ", "").replace("G ", "") for t in ts] \
+                if static else ts
+        c1 = Contract.from_strings(name="C1", inputs={"q": B}, outputs={"p": B},
+                                   assumptions=draw(["q"]), guarantees=draw(["q", "p"]))
+        c2 = Contract.from_strings(name="C2", inputs={"s": B}, outputs={"p": B},
+                                   assumptions=draw(["s"]), guarantees=draw(["s", "p"]))
+        q = c1.divide(c2, eliminate=True)
+        assert q.inputs == {"q": B} and q.outputs == {"s": B}
+        assert not set().union(*map(ltl.variables, q.assumptions + q.guarantees)) & {"p"}
+        assert refines(q, c1.divide(c2)).status == "valid"
+
+
+def test_divide_eliminate_errors():
+    b = Contract.from_strings(name="B", inputs={"y": B}, outputs={"w": B}, guarantees=["G w"])
+    c = Contract.from_strings(name="C", inputs={"x": B}, outputs={"w": B},
+                              guarantees=["G (x U w)"])
+    with pytest.raises(cave.EliminationError, match="not a GR"):
+        c.divide(b, eliminate=True)
+    with pytest.raises(ValueError, match="exclusive"):
+        c.divide(b, eliminate=True, discharge=True)
 
 
 def test_checks_of_z3_end(monkeypatch):
