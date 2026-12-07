@@ -340,8 +340,28 @@ contracts must not feed each other. The result is an abstraction of the
 composition, as with `discharge=True`. An assumption that cannot be written
 without the connecting variables within its window becomes false (for
 example `G F false`): the composition then holds of no environment, and a
-warning says so. Each z3 call has a time limit (`chase_cps.cave.QE_MS`,
+warning says so. Each z3 call has a time limit (`chase_cps.elimination.QE_MS`,
 `CHECK_MS`); a check without an answer counts as not proved.
+
+The result comes from the closed form, with saturated guarantees
+Gi = Ai -> Gi, c1 driving c2, p the connecting variables, and the outputs O
+of the composition eliminated from the assumptions, which name the inputs
+only (assumption projection, Nuzzo et al., MEMOCODE 2014):
+G' = exists p. (G1 & G2) and
+A' = (A1 | !exists p, O. (G1 & G2)) & forall p, O. (G1 & G2 -> A2).
+The composition refines the result. Without temporal operators it is
+computed exactly. For GR(1) terms the saturated form is not GR(1); case by
+case on A1, dropping the case where c2 cannot meet G2 (sound), it is
+A' = A1 & forall p, O. (A1 & G1 -> A2), with G' as above. Example (Nuzzo et
+al., MEMOCODE 2014, Fig. 1):
+
+```python
+legacy = Contract.from_strings(name="L", inputs={"x": "real"}, outputs={"y": "real"},
+                               guarantees=["y > x"])
+div = Contract.from_strings(name="Div", inputs={"y": "real"}, outputs={"z": "real"},
+                            assumptions=["y != 0"], guarantees=["z = 1 / y | y = 0"])
+system = legacy.compose(div, eliminate=True)    # assumes x >= 0; guarantees z > 0 & x * z < 1
+```
 
 ```python
 from chase_cps import Contract
@@ -352,6 +372,10 @@ use = Contract.from_strings(name="Use", inputs={"m": "bool"}, outputs={"ack": "b
 system = gen.compose(use, eliminate=True)    # m is gone
 print(system)    # assumes true, guarantees G (req -> X ack) and G F ack
 ```
+
+`chase_cps.elimination.forall` and `exists` compute forall p. (context ->
+target) and exists p. (context & target) exactly by z3, for terms without
+temporal operators; `chase_cps.cave` uses them on its windows.
 
 `chase_cps.cave.refine(target, context, drop, types)` and
 `chase_cps.cave.relax(target, context, drop, types)` are the two
