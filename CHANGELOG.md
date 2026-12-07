@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0 (2026-12-07)
 
 Added:
 
@@ -23,7 +23,8 @@ Added:
   assumptions as well (assumption projection, Nuzzo et al., MEMOCODE 2014):
   G' = exists p. (G1 & G2), A' = (A1 | !exists p, O. (G1 & G2)) &
   forall p, O. (G1 & G2 -> A2). Without temporal operators it is computed
-  exactly; for GR(1) it reduces to A' = A1 & forall p, O. (A1 & G1 -> A2).
+  exactly (sound only when a variable divides a term); for GR(1) it reduces
+  to A' = A1 & forall p, O. (A1 & G1 -> A2).
 - `divide(eliminate=True)`: the quotient with the variables off its
   interface eliminated, and the outputs O of the quotient eliminated from the
   assumptions, from A' = exists p, O. (A1 & G2),
@@ -44,8 +45,9 @@ Fixed:
 - `minimize`, `maximize`, and repair: `timeout` is the time of the whole
   search with z3, not of each of its calls (one search took 27 minutes with
   the default of 300 s), and the reason says when it has passed.
-- The `z3` extra asks for z3 before 5.4: on Linux, the optimizer of z3
-  5.4.1 has given no answer in 300 s on problems that 5.3.3 solves at once.
+- The `z3` extra leaves out z3 5.4 (5.4.0 and 5.4.1): on Linux, the
+  optimizer of z3 5.4.1 has given no answer in 300 s on problems that 5.3.3
+  solves at once. z3 5.5 passes the tests again.
 - Repair: the projection of a region with z3 `qe2` no longer runs `simplify`
   first (together they gave true for a formula that is not, z3 5.1 and 5.3),
   and a result that z3 finds different from the quantified formula is not
