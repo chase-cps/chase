@@ -32,6 +32,12 @@ class EliminationError(ValueError):
     quantifiers."""
 
 
+def need_z3(operation: str) -> None:
+    """Raises EliminationError when z3 is not installed."""
+    if z3 is None:
+        raise EliminationError(f"{operation} needs z3: pip install chase-cps[z3]")
+
+
 
 
 # The two eliminations ------------------------------------------------------------
