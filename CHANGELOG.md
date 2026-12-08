@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+Fixed:
+
+- The table of a counterexample in the panel of a diagram starts again
+  from its first column when the panel gets wider, unless it was scrolled
+  by hand. A panel narrow when the table came left it scrolled, with the
+  first steps, and the step that fails, out of view.
+
 ## 0.8.1 (2026-12-08)
 
 Changed:

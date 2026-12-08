@@ -826,6 +826,33 @@ def test_the_table_scrolls_under_its_first_column(browser, tmp_path):
     assert errors == []
 
 
+def test_the_table_is_placed_again_when_the_panel_widens(browser, tmp_path):
+    # a panel narrow when the table comes scrolls it to the step shown; wider, the table starts again
+    # from its first column; a page turned by hand stays when the width changes
+    (tmp_path / "w.ltl").write_text(WIDE)
+    d = viz.from_spec(str(tmp_path / "w.ltl"), refines=[("Counter", "Bound")], check=True)
+    page, errors = open_page(browser, tmp_path, d)
+    page.add_style_tag(content="#repair.narrow { max-width: 60px !important; }")
+    page.evaluate("document.getElementById('repair').classList.add('narrow')")
+    click(page, page.locator('[data-check$="|⪯"]'))
+    page.wait_for_selector("#repair .rp-trace-top.on", timeout=5000)
+    left = "document.querySelector('#repair .rp-tracewrap').scrollLeft"
+    page.wait_for_function(left + " > 0", timeout=5000)                # narrow: scrolled to step 0
+    page.evaluate("document.getElementById('repair').classList.remove('narrow')")
+    page.wait_for_function(left + " === 0", timeout=5000)
+    prev = page.locator("#repair .rp-trace-top button.ib").nth(0)
+    page.wait_for_function("getComputedStyle(document.querySelector('#repair .rp-trace-top button.ib'))"
+                           ".visibility === 'hidden'", timeout=5000)
+    click(page, page.locator("#repair .rp-trace-top button.ib").nth(1))
+    page.wait_for_function(left + " > 0", timeout=5000)
+    turned = page.evaluate(left)
+    page.set_viewport_size({"width": 1100, "height": 800})
+    page.wait_for_timeout(300)
+    assert page.evaluate(left) > 0 and prev.evaluate("b => getComputedStyle(b).visibility") == "visible"
+    assert abs(page.evaluate(left) - turned) < 200                     # the page turned stays, about
+    assert errors == []
+
+
 def test_the_table_has_a_scroll_bar_always_drawn(browser, tmp_path):
     # the bar of the system shows only while scrolling (macOS): the page draws one; its thumb drags the
     # table, a click on the bar pages it
