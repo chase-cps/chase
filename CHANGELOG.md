@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.8.1 (2026-12-08)
+
+Changed:
+
+- `chase_cps.cave` is now part of `chase_cps.elimination`, which has three
+  operations on lists of terms: `refine`, `relax`, and `simplify_under`
+  (before: `cave.refine`, `cave.relax`, `cave.simplify`). They take GR(1)
+  terms, and are exact when no term has a temporal operator, so
+  `elimination.forall`, `exists`, and `simplify` are removed: `refine`,
+  `relax`, and `simplify_under` give the same results on such terms. The
+  other functions of the two modules are internal.
+
+Fixed:
+
+- `simplify_under` now simplifies inside `->` and `<->`: with the context
+  `G p`, `G (p -> y = 1)` becomes `G (y = 1)` as `G (!p | y = 1)` did. This
+  is the simplification of the guarantees of `compose(eliminate=True)` and
+  `divide(eliminate=True)`.
+- `simplify_under` returns a term that it does not simplify as written:
+  `G (y < 10)` came back as `G !(10 <= y)`.
+
 ## 0.8.0 (2026-12-07)
 
 Added:
