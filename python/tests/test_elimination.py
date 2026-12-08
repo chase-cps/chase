@@ -1,4 +1,4 @@
-"""Variable elimination for GR(1) contracts (chase_cps.cave) and composition
+"""Variable elimination for GR(1) contracts (chase_cps.elimination) and composition
 with ``eliminate=True``: the examples of Narter, Zhao, and Incer (arXiv
 2610.37534), and the defining implications on random formulas, checked on
 every lasso trace of a few steps."""
@@ -29,7 +29,7 @@ pytestmark = needs_z3
 
 if HAS_Z3:
     import z3
-    from chase_cps import cave, elimination
+    from chase_cps import elimination
     from chase_cps.backends.z3 import Encoding
 
 RUNS = int(os.environ.get("CHASE_PROPERTY_RUNS", "12"))
@@ -42,10 +42,10 @@ def terms(*formulas):
 
 def buckets(ts, types):
     """The initial, invariant, and liveness cores as z3 formulas over steps."""
-    init, inv, liv = cave.split(ts)
+    init, inv, liv = elimination._split(ts)
     e = Encoding(types)
     return (z3.And(*[e.formula(c) for c in init]), z3.And(*[e.formula(c) for c in inv]),
-            [cave._shifted_down(e.formula(c)) for c in liv])
+            [elimination._shifted_down(e.formula(c)) for c in liv])
 
 
 def equivalent(f, g) -> bool:
@@ -71,20 +71,20 @@ TARGET = terms("G (X p | s)", "G F X p")
 
 def test_refinement_example():
     # forall p. (Gamma -> phi) = G((q & X !q) | s) & G F (q & X !q), exact
-    psi = cave.refine(TARGET, CONTEXT, {"p"}, P)
+    psi = elimination.refine(TARGET, CONTEXT, {"p"}, P)
     assert "p" not in set().union(*map(ltl.variables, psi))
     assert same_terms(psi, terms("G ((q & X !q) | s)", "G F (q & X !q)"), P)
 
 
 def test_relaxation_example():
     # exists p. (Gamma & phi) = G(q | s) & G F q, exact
-    psi = cave.relax(TARGET, CONTEXT, {"p"}, P)
+    psi = elimination.relax(TARGET, CONTEXT, {"p"}, P)
     assert same_terms(psi, terms("G (q | s)", "G F q"), P)
 
 
 def test_refinement_without_context():
     # Without the context nothing forces X p: the liveness term cannot be met.
-    psi = cave.refine(TARGET, [], {"p"}, P)
+    psi = elimination.refine(TARGET, [], {"p"}, P)
     assert same_terms(psi, terms("G s", "G F false"), P)
 
 
@@ -92,7 +92,7 @@ def test_window_misses_the_step_before():
     # Section 4.1: Gamma = p & G(X p <-> q), phi = G(p <-> s). The exact
     # refinement s & G(X s <-> q) needs the invariant of the step before;
     # the invariant window gives false, which is sound.
-    psi = cave.refine(terms("G (p <-> s)"), terms("p", "G (X p <-> q)"), {"p"}, P)
+    psi = elimination.refine(terms("G (p <-> s)"), terms("p", "G (X p <-> q)"), {"p"}, P)
     assert same_terms(psi, terms("G false"), P)
 
 
@@ -100,7 +100,7 @@ def test_support_branch():
     # With G F a in the context and G (a -> p), G F p is met wherever a recurs:
     # the candidate of the support a is valid, and the term is dropped.
     types = {"a": "bool", "p": "bool"}
-    psi = cave.refine(terms("G F p"), terms("G (a -> p)", "G F a"), {"p"}, types)
+    psi = elimination.refine(terms("G F p"), terms("G (a -> p)", "G F a"), {"p"}, types)
     assert psi == []
 
 
@@ -206,7 +206,7 @@ def test_assumptions_that_become_false_are_reported():
                                assumptions=["G F m"], guarantees=["G (b <-> m)"])
     with pytest.warns(UserWarning, match="assumes G F false"):
         system = c1.compose(c2, eliminate=True)
-    assert cave.unsatisfiable(system.assumptions) == terms("G F false")
+    assert elimination._unsatisfiable(system.assumptions) == terms("G F false")
     import warnings
     gen = Contract.from_strings(name="Gen", inputs={"req": B}, outputs={"m": B},
                                 guarantees=["G F m"])
@@ -241,7 +241,7 @@ def test_closed_form_division_example():
     # and where A' holds, z != 0 & 1/z > x
     exact = z3.Or(z3.And(z != 0, 1 / z > x), x < 0)
     both = terms("y > x", "z = 1 / y | y = 0")
-    relaxed = elimination.exists(both, [], {"y"}, {**types, "y": R})
+    relaxed = elimination.relax(both, [], {"y"}, {**types, "y": R})
     assert equivalent(z3.And(*[e.formula(t) for t in relaxed]), exact)
     assert equivalent(z3.And(x >= 0, g), z3.And(x >= 0, exact))
 
@@ -363,7 +363,7 @@ def test_divide_eliminate_errors():
     b = Contract.from_strings(name="B", inputs={"y": B}, outputs={"w": B}, guarantees=["G w"])
     c = Contract.from_strings(name="C", inputs={"x": B}, outputs={"w": B},
                               guarantees=["G (x U w)"])
-    with pytest.raises(cave.EliminationError, match="not a GR"):
+    with pytest.raises(elimination.EliminationError, match="not a GR"):
         c.divide(b, eliminate=True)
     with pytest.raises(ValueError, match="exclusive"):
         c.divide(b, eliminate=True, discharge=True)
@@ -382,9 +382,9 @@ def test_without_z3_the_elimination_says_so(monkeypatch):
     monkeypatch.setattr(elimination, "z3", None)
     a = Contract.from_strings(name="A", inputs={"x": B}, outputs={"m": B}, guarantees=["m"])
     b = Contract.from_strings(name="Bc", inputs={"m": B}, outputs={"y": B}, guarantees=["y"])
-    with pytest.raises(cave.EliminationError, match=r"needs z3: pip install chase-cps\[z3\]"):
+    with pytest.raises(elimination.EliminationError, match=r"needs z3: pip install chase-cps\[z3\]"):
         a.compose(b, eliminate=True)
-    with pytest.raises(cave.EliminationError, match="divide.eliminate=True. needs z3"):
+    with pytest.raises(elimination.EliminationError, match="divide.eliminate=True. needs z3"):
         b.divide(a, eliminate=True)
 
 
@@ -392,21 +392,21 @@ def test_compose_eliminate_errors():
     a = Contract.from_strings(name="A", inputs={"x": B}, outputs={"y": B},
                               guarantees=["G (x U y)"])
     b = Contract.from_strings(name="B", inputs={"y": B}, outputs={"w": B}, guarantees=["G w"])
-    with pytest.raises(cave.EliminationError, match="not a GR") as e:
+    with pytest.raises(elimination.EliminationError, match="not a GR") as e:
         a.compose(b, eliminate=True)
     # the message says which term of which contract, and what is supported
     assert "A, guarantee" in str(e.value) and "x U y" in str(e.value)
-    assert cave.SUPPORTED in str(e.value) and "compose(discharge=True)" in str(e.value)
+    assert elimination.SUPPORTED in str(e.value) and "compose(discharge=True)" in str(e.value)
     w = Contract.from_strings(name="Word", inputs={"y": B, "n": "word[4]"}, outputs={"w": B},
                               assumptions=["F y"], guarantees=["G (w <-> n = 3)"])
-    with pytest.raises(cave.EliminationError, match="2 terms") as e:
+    with pytest.raises(elimination.EliminationError, match="2 terms") as e:
         Contract.from_strings(name="D", inputs={"x": B}, outputs={"y": B},
                               guarantees=["G y"]).compose(w, eliminate=True)
     assert "Word, assumption F y: not a GR(1) term" in str(e.value)
     assert "n has type" in str(e.value)
     c = Contract.from_strings(name="C", inputs={"w": B}, outputs={"x": B}, guarantees=["G x"])
     loop = Contract.from_strings(name="L", inputs={"x": B}, outputs={"w": B}, guarantees=["G w"])
-    with pytest.raises(cave.EliminationError, match="feedback"):
+    with pytest.raises(elimination.EliminationError, match="feedback"):
         c.compose(loop, eliminate=True)
     with pytest.raises(ValueError, match="exclusive"):
         b.compose(c, eliminate=True, discharge=True)
@@ -469,7 +469,7 @@ def test_refinement_is_sound(seed):
     # context & psi -> target on every lasso of up to three states
     rnd = random.Random(seed)
     context, target = _draw(rnd, lambda t, c, _: _sat(t, c))
-    psi = cave.refine(target, context, set(DROPPED), TYPES)
+    psi = elimination.refine(target, context, set(DROPPED), TYPES)
     assert not set().union(*map(ltl.variables, psi)) & set(DROPPED)
     for trace in _lassos(KEPT + DROPPED):
         if _sat(trace, context) and _sat(trace, psi):
@@ -481,11 +481,39 @@ def test_relaxation_is_sound(seed):
     # context & target -> psi on every lasso of up to three states
     rnd = random.Random(1000 + seed)
     context, target = _draw(rnd, lambda t, c, g: _sat(t, c) and _sat(t, g))
-    psi = cave.relax(target, context, set(DROPPED), TYPES)
+    psi = elimination.relax(target, context, set(DROPPED), TYPES)
     assert not set().union(*map(ltl.variables, psi)) & set(DROPPED)
     for trace in _lassos(KEPT + DROPPED):
         if _sat(trace, context) and _sat(trace, target):
             assert _sat(trace, psi), (seed, trace)
+
+
+def test_simplification_reads_implications():
+    types = {"p": "bool", "q": "bool", "y": "real"}
+
+    def simplified(term, context):
+        return elimination.simplify_under(terms(term), terms(context), types)
+
+    def is_always(result, core):
+        e = Encoding(types)
+        return (len(result) == 1 and result[0].op == "G"
+                and equivalent(e.formula(result[0].arg), e.formula(ltl.parse(core))))
+
+    assert is_always(simplified("G (!p | y = 1)", "G p"), "y = 1")
+    assert is_always(simplified("G (p -> y = 1)", "G p"), "y = 1")
+    assert is_always(simplified("G (p <-> y = 1)", "G p"), "y = 1")
+    assert is_always(simplified("G (y = 1 -> p)", "G !p"), "y != 1")
+    assert is_always(simplified("G (q -> (p -> y < 10))", "G p"), "q -> y < 10")
+    assert is_always(simplified("G (p <-> q)", "G !q"), "!p")
+    assert simplified("G (p -> y = 1)", "G !p") == []
+
+
+@pytest.mark.parametrize("term", ["G (y < 10)", "y < 10 -> q", "G F (p & y >= 2)",
+                                  "G (p -> X q)"])
+def test_a_term_that_is_not_simplified_is_returned_as_written(term):
+    types = {"p": "bool", "q": "bool", "s": "bool", "y": "real"}
+    assert elimination.simplify_under(terms(term), [], types) == terms(term)
+    assert elimination.simplify_under(terms(term), terms("G s"), types) == terms(term)
 
 
 @pytest.mark.parametrize("seed", range(RUNS))
@@ -493,7 +521,7 @@ def test_simplification_is_equivalent_in_its_context(seed):
     # On every lasso of the context, the simplified terms hold iff the terms do.
     rnd = random.Random(5000 + seed)
     context, target = _draw(rnd, lambda t, c, g: _sat(t, c))
-    psi = cave.simplify(target, context, TYPES)
+    psi = elimination.simplify_under(target, context, TYPES)
     for trace in _lassos(KEPT + DROPPED):
         if _sat(trace, context):
             assert _sat(trace, psi) == _sat(trace, target), (seed, trace)
