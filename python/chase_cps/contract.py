@@ -516,12 +516,12 @@ class Contract:
 
         with the weakest assumptions over the inputs; the composition
         refines it, so a refinement proved on it holds for the composition.
-        Without temporal operators it is computed exactly
-        (``chase_cps.elimination``). For GR(1) terms, case by case on A1 and
-        dropping the case where C2 cannot meet G2 (sound), it is
-        A' = A1 & forall p, O. (A1 & G1 -> A2), with G' as above where A'
-        holds; ``chase_cps.cave`` computes it soundly (Narter, Zhao, Incer,
-        arXiv 2610.37534, Algorithm 4). The guarantees are then simplified
+        Without temporal operators it is computed exactly. For GR(1) terms,
+        case by case on A1 and dropping the case where C2 cannot meet G2
+        (sound), it is A' = A1 & forall p, O. (A1 & G1 -> A2), with G' as
+        above where A' holds, computed soundly (Narter, Zhao, Incer, arXiv
+        2610.37534, Algorithm 4). The quantifiers are eliminated by
+        ``chase_cps.elimination``. The guarantees are then simplified
         where the assumptions hold.
         """
         both = set(self.outputs) & set(other.outputs)
@@ -608,14 +608,14 @@ class Contract:
 
         with the strongest assumptions over the inputs and the weakest
         guarantees; it refines the quotient, so C2 composed with it still
-        refines C1. Without temporal operators it is computed exactly
-        (``chase_cps.elimination``). For GR(1) terms, G' is
+        refines C1. Without temporal operators it is computed exactly. For
+        GR(1) terms, G' is
         forall p. (A1 -> A2) & forall p. (A1 & G2 -> G1), the same formula
         without the saturated form, and A' is exists p, O. (A1 & G2) when the
-        first conjunct is true, else exists p, O. A1 (sound);
-        ``chase_cps.cave`` computes them soundly (Narter, Zhao, Incer, arXiv
-        2610.37534). The guarantees are then simplified where the
-        assumptions hold.
+        first conjunct is true, else exists p, O. A1, computed soundly (Narter,
+        Zhao, Incer, arXiv 2610.37534). The quantifiers are eliminated by
+        ``chase_cps.elimination``. The guarantees are then simplified where
+        the assumptions hold.
         """
         name = name or f"{self.name}_div_{other.name}"
         if eliminate:
@@ -698,15 +698,15 @@ def _single_term(c: Contract, formula, assumption: bool) -> Contract:
 
 def _compose_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
     """Composition eliminating the connecting variables (see Contract.compose)."""
-    from . import cave, elimination
-    elimination.need_z3("compose(eliminate=True)")
+    from . import elimination
+    elimination._need_z3("compose(eliminate=True)")
     from .backends.z3 import static
     from .checks import _merge_vars
     other = "compose() and compose(discharge=True) take every contract."
     feeds12 = set(c1.outputs) & set(c2.inputs)
     feeds21 = set(c2.outputs) & set(c1.inputs)
     if feeds12 and feeds21:
-        raise cave.EliminationError(
+        raise elimination.EliminationError(
             f"compose(eliminate=True) cannot eliminate the variables of a feedback: "
             f"{c1.name} gives {sorted(feeds12)} to {c2.name} and takes {sorted(feeds21)} "
             f"from it. It supports two contracts of which one drives the other. {other}")
@@ -715,12 +715,12 @@ def _compose_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
     for c in (c1, c2):
         for kind, terms in (("assumption", c.assumptions), ("guarantee", c.guarantees)):
             refused += [f"  {c.name}, {kind} {ltl.to_str(t)}: {why}"
-                        for t, why in cave.unsupported(terms, c.variables)]
+                        for t, why in elimination._unsupported(terms, c.variables)]
     if refused:
-        raise cave.EliminationError(
+        raise elimination.EliminationError(
             f"compose(eliminate=True) does not support {len(refused)} "
             f"term{'s' if len(refused) > 1 else ''} of {c1.name} and {c2.name}:\n"
-            + "\n".join(refused) + f"\n{cave.SUPPORTED} {other}")
+            + "\n".join(refused) + f"\n{elimination.SUPPORTED} {other}")
     c1, c2 = _ranges_joined(c1, c2)
     types = _merge_vars(c1, c2)
     internal = feeds12 | feeds21
@@ -752,23 +752,23 @@ def _compose_closed_form(c1: Contract, c2: Contract, internal: set, outputs: set
     driver, receiver = (c1, c2) if set(c1.outputs) & internal else (c2, c1)
     both = list(c1.saturate().guarantees) + list(c2.saturate().guarantees)
     hidden = internal | outputs
-    relaxed = elimination.exists(both, [], internal, types)
+    relaxed = elimination.relax(both, [], internal, types)
     a1 = list(driver.assumptions)
     if set().union(set(), *map(ltl.variables, a1)) & hidden:
         # A1 names p or O: A' = forall p, O. (G1 & G2 -> A1 & A2), the first
         # line of the derivation, from which the formula above follows when
         # A1 is free of them.
-        assumptions = elimination.forall(a1 + list(receiver.assumptions), both, hidden, types)
+        assumptions = elimination.refine(a1 + list(receiver.assumptions), both, hidden, types)
     else:
         excuse = []
         if a1:
-            projected = elimination.exists(both, [], hidden, types)
+            projected = elimination.relax(both, [], hidden, types)
             g = ltl.Unary("!", ltl.conjunction(projected))
-            excuse = elimination.simplify([ltl.Binary("|", ltl.conjunction(a1), g)], [], types)
-        assumptions = excuse + elimination.forall(list(receiver.assumptions), both,
+            excuse = elimination.simplify_under([ltl.Binary("|", ltl.conjunction(a1), g)], [], types)
+        assumptions = excuse + elimination.refine(list(receiver.assumptions), both,
                                                   hidden, types)
     guarantees: list = []
-    for g in elimination.simplify(relaxed, assumptions, types):
+    for g in elimination.simplify_under(relaxed, assumptions, types):
         if g not in guarantees:
             guarantees.append(g)
     return assumptions, guarantees
@@ -790,25 +790,25 @@ def _compose_gr1(c1: Contract, c2: Contract, name: str, internal: set, outputs: 
     A' = A1 & forall p, O. (A1 & G1 -> A2) (Algorithm 4 of the paper),
     without the saturated form. Where A' holds, A1, G1, A2, and G2 hold on
     every trace of Gs, so G' = exists p. (G1 & G2) there. Each quantifier is
-    eliminated term by term over GR(1) windows (``chase_cps.cave``, Narter
-    et al., arXiv 2610.37534, Algorithms 1 and 2), which is sound."""
-    from . import cave
+    eliminated term by term over GR(1) windows (``chase_cps.elimination``,
+    Narter et al., arXiv 2610.37534, Algorithms 1 and 2), which is sound."""
+    from . import elimination
     if internal:
         driver, receiver = (c1, c2) if set(c1.outputs) & internal else (c2, c1)
         named = sorted(set().union(set(), *map(ltl.variables, driver.assumptions)) & internal)
         if named:
-            raise cave.EliminationError(
+            raise elimination.EliminationError(
                 f"the assumptions of {driver.name} name {named}, which connect it to "
                 f"{receiver.name}: compose(eliminate=True) needs them free of these "
                 f"variables. compose() and compose(discharge=True) take every contract.")
         # forall p, O. (A1 & G1 -> A2)
-        refined = cave.refine(receiver.assumptions, driver.assumptions + driver.guarantees,
+        refined = elimination.refine(receiver.assumptions, driver.assumptions + driver.guarantees,
                               internal | outputs, types)
         left = sorted(set().union(set(), *map(ltl.variables, refined)) & (internal | outputs))
         if left:
-            raise cave.EliminationError(f"cannot eliminate {left} from the assumptions "
+            raise elimination.EliminationError(f"cannot eliminate {left} from the assumptions "
                                         f"of {receiver.name}")
-        lost = cave.unsatisfiable(refined)
+        lost = elimination._unsatisfiable(refined)
         if lost:
             warnings.warn(
                 f"{name}: the assumptions of {receiver.name} could not be written without "
@@ -823,12 +823,12 @@ def _compose_gr1(c1: Contract, c2: Contract, name: str, internal: set, outputs: 
     # exists p. (G1 & G2): the guarantees of the two contracts relaxed
     # together (each window has the invariants of both).
     both = list(c1.guarantees) + list(c2.guarantees)
-    relaxed = [g for g in cave.relax(both, both, internal, types)
+    relaxed = [g for g in elimination.relax(both, both, internal, types)
                if not ltl.variables(g) & internal]
     # The guarantees simplified where the assumptions hold, which does not
     # change the contract.
     guarantees: list = []
-    for g in cave.simplify(relaxed, assumptions, types):
+    for g in elimination.simplify_under(relaxed, assumptions, types):
         if g not in guarantees:
             guarantees.append(g)
     return assumptions, guarantees
@@ -841,7 +841,7 @@ def _compose_terms(c1: Contract, c2: Contract, name: str, backend: str,
     c1, c2 = _ranges_joined(c1, c2)
     variables = _merge_vars(c1, c2)
 
-    def refine(terms, context):
+    def not_implied(terms, context):
         # The terms not implied by the context (RefineWithSupport). Each
         # check uses the terms of the context that share variables with the
         # term, when the context is satisfiable (see logic._Implications).
@@ -858,12 +858,12 @@ def _compose_terms(c1: Contract, c2: Contract, name: str, backend: str,
     feeds21 = bool(set(c2.outputs) & set(c1.inputs))
     a1, a2 = list(c1.assumptions), list(c2.assumptions)
     if feeds12 and not feeds21:
-        assumptions = a1 + refine(a2, a1 + list(c1.guarantees))
+        assumptions = a1 + not_implied(a2, a1 + list(c1.guarantees))
     elif feeds21 and not feeds12:
-        assumptions = refine(a1, a2 + list(c2.guarantees)) + a2
+        assumptions = not_implied(a1, a2 + list(c2.guarantees)) + a2
     elif feeds12 and feeds21:
-        kept2 = refine(a2, a1 + list(c1.guarantees))
-        kept1 = refine(a1, a2 + list(c2.guarantees))
+        kept2 = not_implied(a2, a1 + list(c1.guarantees))
+        kept1 = not_implied(a1, a2 + list(c2.guarantees))
         if len(a2) - len(kept2) >= len(a1) - len(kept1):
             assumptions = a1 + kept2
         else:
@@ -893,20 +893,20 @@ def _merge_terms(c1: Contract, c2: Contract, name: str, backend: str,
 def _divide_eliminating(c1: Contract, c2: Contract, name: str) -> Contract:
     """The quotient c1 / c2 eliminating the variables off its interface (see
     Contract.divide)."""
-    from . import cave, elimination
-    elimination.need_z3("divide(eliminate=True)")
+    from . import elimination
+    elimination._need_z3("divide(eliminate=True)")
     from .backends.z3 import static
     from .checks import _merge_vars
     refused = []
     for c in (c1, c2):
         for kind, terms in (("assumption", c.assumptions), ("guarantee", c.guarantees)):
             refused += [f"  {c.name}, {kind} {ltl.to_str(t)}: {why}"
-                        for t, why in cave.unsupported(terms, c.variables)]
+                        for t, why in elimination._unsupported(terms, c.variables)]
     if refused:
-        raise cave.EliminationError(
+        raise elimination.EliminationError(
             f"divide(eliminate=True) does not support {len(refused)} "
             f"term{'s' if len(refused) > 1 else ''} of {c1.name} and {c2.name}:\n"
-            + "\n".join(refused) + f"\n{cave.SUPPORTED} divide() and "
+            + "\n".join(refused) + f"\n{elimination.SUPPORTED} divide() and "
             f"divide(discharge=True) take every contract.")
     c1, c2 = _ranges_joined(c1, c2)
     types = _merge_vars(c1, c2)
@@ -934,9 +934,9 @@ def _divide_closed_form(c1: Contract, c2: Contract, hidden: set, outputs: set,
     from . import elimination
     a1, a2 = list(c1.assumptions), list(c2.assumptions)
     g1, g2 = list(c1.saturate().guarantees), list(c2.saturate().guarantees)
-    assumptions = elimination.exists(a1 + g2, [], hidden | outputs, types)
-    guarantees = elimination.forall(a2 + g1, a1 + g2, hidden, types)
-    return assumptions, _distinct(elimination.simplify(guarantees, assumptions, types))
+    assumptions = elimination.relax(a1 + g2, [], hidden | outputs, types)
+    guarantees = elimination.refine(a2 + g1, a1 + g2, hidden, types)
+    return assumptions, _distinct(elimination.simplify_under(guarantees, assumptions, types))
 
 
 def _divide_gr1(c1: Contract, c2: Contract, hidden: set, outputs: set, types: dict
@@ -951,22 +951,23 @@ def _divide_gr1(c1: Contract, c2: Contract, hidden: set, outputs: set, types: di
     well, is exists p, O. (A1 & G2) when A1 -> A2 for every p, else it
     implies exists p, O. A1, which is taken (sound; Algorithm 5 of the
     paper). Each quantifier is eliminated term by term over GR(1) windows
-    (``chase_cps.cave``, Narter et al., arXiv 2610.37534), which is sound."""
-    from . import cave
+    (``chase_cps.elimination``, Narter et al., arXiv 2610.37534), which is
+    sound."""
+    from . import elimination
     a1, g1 = list(c1.assumptions), list(c1.guarantees)
     a2, g2 = list(c2.assumptions), list(c2.guarantees)
-    need = cave.refine(a2, a1, hidden, types)          # forall p. (A1 -> A2)
-    give = cave.refine(g1, a1 + g2, hidden, types)     # forall p. (A1 & G2 -> G1)
+    need = elimination.refine(a2, a1, hidden, types)          # forall p. (A1 -> A2)
+    give = elimination.refine(g1, a1 + g2, hidden, types)     # forall p. (A1 & G2 -> G1)
     left = sorted(set().union(set(), *map(ltl.variables, need + give)) & hidden)
     if left:
-        raise cave.EliminationError(f"cannot eliminate {left} from the guarantees of the "
+        raise elimination.EliminationError(f"cannot eliminate {left} from the guarantees of the "
                                     f"quotient of {c1.name} by {c2.name}")
     if need:            # A1 -> A2 is not shown for every p
-        assumptions = cave.relax(a1, [], hidden | outputs, types)
+        assumptions = elimination.relax(a1, [], hidden | outputs, types)
     else:
-        assumptions = cave.relax(g2, a1, hidden | outputs, types)
+        assumptions = elimination.relax(g2, a1, hidden | outputs, types)
     assumptions = [a for a in assumptions if not ltl.variables(a) & (hidden | outputs)]
-    return assumptions, _distinct(cave.simplify(need + give, assumptions, types))
+    return assumptions, _distinct(elimination.simplify_under(need + give, assumptions, types))
 
 
 def _distinct(terms: list) -> list:
