@@ -1564,13 +1564,15 @@ def test_a_core_lists_its_terms_and_shows_each_on_the_diagram(browser, tmp_path)
     d["nodes"][0]["checks"] = [{"name": "R", "status": "invalid", "reason": "", "core": {"part": "contract", "A": [], "G": [0, 1]}}]
     page, errors = open_page(browser, tmp_path, d)
     click(page, page.locator('[data-check$="|R"]'))
-    page.wait_for_selector("#repair .rp-terms", timeout=5000)
+    # the panel is drawn once at the click and again after the diagram; then it takes the focus
+    page.wait_for_function("document.activeElement && document.activeElement.id === 'insp'"
+                           " && !!document.querySelector('#repair .rp-terms')", timeout=5000)
     text = page.inner_text("#repair")
     assert "No component can meet both guarantees for every input that the assumptions allow" in text
     assert "The terms in conflict" not in text and "name it in the file" not in text   # no number in the terms
     terms = page.locator("#repair .rp-term")
     assert terms.count() == 2 and "x -> !y" in terms.nth(1).inner_text()
-    assert page.locator("#repair .rp-term .f").first.evaluate("e => getComputedStyle(e).fontFamily").startswith("Menlo")
+    assert page.evaluate("getComputedStyle(document.querySelector('#repair .rp-term .f')).fontFamily").startswith("Menlo")
     click(page, terms.nth(1))
     page.wait_for_timeout(150)
     box = d["nodes"][0]["id"]
