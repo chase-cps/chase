@@ -3826,7 +3826,9 @@ function traceTable(tr, first, req, step, onPick, io) {
   const snap = (x, to = Math.round) => { const ks = t.querySelectorAll("th[data-k]"), n = ks.length - 1;    // the width of a column, exact
                       const w = n > 0 ? (ks[n].getBoundingClientRect().left - ks[0].getBoundingClientRect().left) / n : 0;
                       return w > 0 ? to(x / w) * w : x; };
-  const turn = d => { const v = t.querySelector("th, td.v"), c = t.querySelector('th[data-k="0"]');
+  // scrolled by hand: a page, the bar, the wheel; then a new width of the panel keeps the scroll
+  let byHand = false;
+  const turn = d => { byHand = true; const v = t.querySelector("th, td.v"), c = t.querySelector('th[data-k="0"]');
                       const w = c ? c.offsetWidth : 40, room = wrap.clientWidth - (v ? v.offsetWidth : 0);
                       wrap.scrollLeft = snap(wrap.scrollLeft + d * Math.max(1, Math.floor(room / w)) * w); };
   const prev = iconButton(GLYPH.prev, "Earlier steps", () => turn(-1)), next = iconButton(GLYPH.next, "Later steps", () => turn(1));
@@ -3840,7 +3842,7 @@ function traceTable(tr, first, req, step, onPick, io) {
     turn(e.offsetX < thumb.offsetLeft ? -1 : 1);
   });
   thumb.addEventListener("mousedown", e => {
-    e.preventDefault(); e.stopPropagation();
+    e.preventDefault(); e.stopPropagation(); byHand = true;
     const x0 = e.clientX, s0 = wrap.scrollLeft, k = wrap.scrollWidth / bar.clientWidth;
     thumb.classList.add("drag");
     const move = m => { wrap.scrollLeft = s0 + (m.clientX - x0) * k; };
@@ -3867,7 +3869,13 @@ function traceTable(tr, first, req, step, onPick, io) {
     next.style.visibility = wrap.scrollLeft + wrap.clientWidth < wrap.scrollWidth - 1 ? "visible" : "hidden";
   };
   wrap.addEventListener("scroll", where);
-  if (typeof ResizeObserver === "function") new ResizeObserver(where).observe(wrap);
+  wrap.addEventListener("wheel", e => { if (e.deltaX) byHand = true; }, { passive: true });
+  wrap.addEventListener("touchstart", () => { byHand = true; }, { passive: true });
+  // a new width: the step shown placed again, from the start of the table, as it would be in this width
+  // (a panel narrow when the table came put it a little scrolled, and it stayed so)
+  const resized = () => { if (out.setStep && out.step !== undefined && !byHand) { wrap.scrollLeft = 0; out.setStep(out.step, true); }
+                          where(); };
+  if (typeof ResizeObserver === "function") new ResizeObserver(resized).observe(wrap);
   requestAnimationFrame(where);
   if (rows.length > LIMIT) {
     const more = h("button", { class: "rp-link", onclick: () => { rows.slice(LIMIT).forEach(r => t.appendChild(r)); more.remove(); where(); } },
@@ -3887,7 +3895,9 @@ function traceTable(tr, first, req, step, onPick, io) {
   t.addEventListener("mouseleave", () => t.querySelectorAll(".hov").forEach(x => x.classList.remove("hov")));
   // the step on the diagram is marked only when it is not the one shown at first (the step that fails)
   const base = tr.at !== null && tr.at !== undefined ? tr.at : step;
-  out.setStep = k => {
+  out.setStep = (k, again) => {
+    out.step = k;
+    if (!again) byHand = false;
     t.querySelectorAll(".cur").forEach(x => x.classList.remove("cur"));
     if (k !== base) column(k).forEach(x => x.classList.add("cur"));
     const th = t.querySelector('th[data-k="' + k + '"]'), v = t.querySelector("th");   // the column in view
